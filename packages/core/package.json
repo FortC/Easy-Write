@@ -1,0 +1,39 @@
+{
+  "name": "@easywrite/core",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "EasyWrite core workspace, AI orchestration, GitHub analyzer, and multi-platform formatters",
+  "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./shared": {
+      "types": "./dist/shared.d.ts",
+      "import": "./dist/shared.js",
+      "require": "./dist/shared.cjs"
+    }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsup src/index.ts src/shared.ts --format esm,cjs --dts --clean",
+    "dev": "tsup src/index.ts src/shared.ts --format esm,cjs --dts --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "marked": "^15.0.7",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}

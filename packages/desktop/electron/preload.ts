@@ -1,0 +1,203 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  AppSettings,
+  ArticleScreenshot,
+  CaptureRouteSpec,
+  DraftPushRecord,
+  MediaArticle,
+  MediaPlatformVariant,
+  NovelChapter,
+  NovelPlatformStyle,
+  NovelProject,
+  PlatformAccountState,
+  PlatformId,
+  ProjectSnapshot,
+  WorkspaceOverview,
+  XhsSlide,
+} from '@easywrite/core/shared';
+
+export interface RunnerStateDto {
+  running: boolean;
+  projectPath: string;
+  command: string;
+  url: string;
+  port: number;
+  mode: 'static' | 'process' | 'idle';
+  pid?: number;
+  startedAt?: string;
+  logs: string[];
+}
+
+export interface AppMetaDto {
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  email: string;
+  homepage: string;
+  githubUrl: string;
+  giteeUrl: string;
+  issuesUrl: string;
+  license: string;
+}
+
+export interface EasyWriteAPI {
+  // Overview & Settings
+  getAppMeta: () => Promise<AppMetaDto>;
+  getOverview: () => Promise<WorkspaceOverview>;
+  getSettings: () => Promise<AppSettings>;
+  saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  pickFolder: () => Promise<string | null>;
+  openPath: (targetPath: string) => Promise<void>;
+  copyRichText: (payload: { text: string; html?: string }) => Promise<boolean>;
+  getBridgeInfo: () => Promise<{ running: boolean; port: number; cliPath: string }>;
+
+  // Novels
+  listNovels: () => Promise<NovelProject[]>;
+  saveNovel: (novel: NovelProject) => Promise<NovelProject>;
+  deleteNovel: (id: string) => Promise<boolean>;
+  exportNovelTxt: (id: string) => Promise<{ filePath: string; totalWords: number }>;
+  aiGenerateNovelBlueprint: (input: {
+    title?: string;
+    genre: string;
+    targetPlatform: NovelPlatformStyle;
+    premise: string;
+  }) => Promise<{ novel: NovelProject; usedFallback: boolean }>;
+  aiWriteNovelChapter: (input: {
+    novelId: string;
+    chapterId: string;
+    action: 'draft' | 'continue' | 'expand' | 'polish' | 'conflict_boost';
+    customInstruction?: string;
+    streamId?: string;
+  }) => Promise<{ content: string; usedFallback: boolean; provider: string; model: string }>;
+  aiSummarizeChapter: (input: {
+    novelId: string;
+    chapterId: string;
+  }) => Promise<{ summary: string; hook: string; usedFallback: boolean }>;
+
+  // Media Articles
+  listArticles: () => Promise<MediaArticle[]>;
+  saveArticle: (article: MediaArticle) => Promise<MediaArticle>;
+  deleteArticle: (id: string) => Promise<boolean>;
+  aiGenerateVariant: (input: {
+    platform: PlatformId;
+    prompt: string;
+    projectId?: string;
+    screenshots?: ArticleScreenshot[];
+    baseContent?: string;
+    wechatThemeId?: string;
+    streamId?: string;
+  }) => Promise<{ variant: MediaPlatformVariant; usedFallback: boolean }>;
+  exportXhsSlides: (input: {
+    slides: XhsSlide[];
+    bucket: string;
+  }) => Promise<{ outputDir: string; files: string[] }>;
+
+  // Projects & Live Screenshot Studio
+  listProjects: () => Promise<ProjectSnapshot[]>;
+  analyzeProject: (input: string) => Promise<ProjectSnapshot>;
+  deleteProject: (id: string) => Promise<boolean>;
+  runnerGetState: () => Promise<RunnerStateDto>;
+  runnerStart: (input: { projectPath: string; command: string; port?: number }) => Promise<RunnerStateDto>;
+  runnerStop: () => Promise<RunnerStateDto>;
+  captureRoutes: (input: {
+    baseUrl: string;
+    routes: CaptureRouteSpec[];
+    bucket: string;
+    device: 'desktop' | 'laptop' | 'mobile';
+    frameStyle: ArticleScreenshot['frameStyle'];
+  }) => Promise<ArticleScreenshot[]>;
+  readImageAsDataUrl: (filePath: string) => Promise<string>;
+
+  // Platform Accounts & Draft Delivery
+  listAccounts: () => Promise<PlatformAccountState[]>;
+  checkAllAccounts: () => Promise<PlatformAccountState[]>;
+  openPlatformLogin: (platform: PlatformId) => Promise<{ opened: boolean; url: string }>;
+  openPlatformDraftBox: (platform: PlatformId) => Promise<{ opened: boolean; url: string }>;
+  disconnectPlatform: (platform: PlatformId) => Promise<PlatformAccountState[]>;
+  pushDraft: (input: {
+    targetType: 'novel_chapter' | 'media_article';
+    targetId: string;
+    subId?: string;
+    platform: PlatformId;
+    title: string;
+    content: string;
+    htmlContent?: string;
+    summary?: string;
+    tags?: string[];
+    coverImagePath?: string;
+    keepWindowOpen?: boolean;
+  }) => Promise<DraftPushRecord>;
+  listPushRecords: () => Promise<DraftPushRecord[]>;
+
+  // Built-in CLI executor
+  runCliCommand: (args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+
+  // Events
+  onAiChunk: (cb: (payload: { streamId: string; chunk: string }) => void) => () => void;
+  onRunnerState: (cb: (state: RunnerStateDto) => void) => () => void;
+  onAccountsUpdated: (cb: (accounts: PlatformAccountState[]) => void) => () => void;
+}
+
+const api: EasyWriteAPI = {
+  getAppMeta: () => ipcRenderer.invoke('app:meta'),
+  getOverview: () => ipcRenderer.invoke('workspace:overview'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
+  pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
+  copyRichText: (payload) => ipcRenderer.invoke('clipboard:write', payload),
+  getBridgeInfo: () => ipcRenderer.invoke('bridge:info'),
+
+  listNovels: () => ipcRenderer.invoke('novels:list'),
+  saveNovel: (novel) => ipcRenderer.invoke('novels:save', novel),
+  deleteNovel: (id) => ipcRenderer.invoke('novels:delete', id),
+  exportNovelTxt: (id) => ipcRenderer.invoke('novels:exportTxt', id),
+  aiGenerateNovelBlueprint: (input) => ipcRenderer.invoke('ai:novelBlueprint', input),
+  aiWriteNovelChapter: (input) => ipcRenderer.invoke('ai:writeChapter', input),
+  aiSummarizeChapter: (input) => ipcRenderer.invoke('ai:summarizeChapter', input),
+
+  listArticles: () => ipcRenderer.invoke('articles:list'),
+  saveArticle: (article) => ipcRenderer.invoke('articles:save', article),
+  deleteArticle: (id) => ipcRenderer.invoke('articles:delete', id),
+  aiGenerateVariant: (input) => ipcRenderer.invoke('ai:generateVariant', input),
+  exportXhsSlides: (input) => ipcRenderer.invoke('xhs:exportSlides', input),
+
+  listProjects: () => ipcRenderer.invoke('projects:list'),
+  analyzeProject: (input) => ipcRenderer.invoke('projects:analyze', input),
+  deleteProject: (id) => ipcRenderer.invoke('projects:delete', id),
+  runnerGetState: () => ipcRenderer.invoke('runner:state'),
+  runnerStart: (input) => ipcRenderer.invoke('runner:start', input),
+  runnerStop: () => ipcRenderer.invoke('runner:stop'),
+  captureRoutes: (input) => ipcRenderer.invoke('studio:captureRoutes', input),
+  readImageAsDataUrl: (filePath) => ipcRenderer.invoke('fs:readImageDataUrl', filePath),
+
+  listAccounts: () => ipcRenderer.invoke('accounts:list'),
+  checkAllAccounts: () => ipcRenderer.invoke('accounts:checkAll'),
+  openPlatformLogin: (platform) => ipcRenderer.invoke('accounts:login', platform),
+  openPlatformDraftBox: (platform) => ipcRenderer.invoke('accounts:draftBox', platform),
+  disconnectPlatform: (platform) => ipcRenderer.invoke('accounts:disconnect', platform),
+  pushDraft: (input) => ipcRenderer.invoke('draft:push', input),
+  listPushRecords: () => ipcRenderer.invoke('draft:records'),
+
+  runCliCommand: (args) => ipcRenderer.invoke('cli:run', args),
+
+  onAiChunk: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: { streamId: string; chunk: string }) =>
+      cb(payload);
+    ipcRenderer.on('ai:chunk', listener);
+    return () => ipcRenderer.removeListener('ai:chunk', listener);
+  },
+  onRunnerState: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, state: RunnerStateDto) => cb(state);
+    ipcRenderer.on('runner:stateChanged', listener);
+    return () => ipcRenderer.removeListener('runner:stateChanged', listener);
+  },
+  onAccountsUpdated: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, accounts: PlatformAccountState[]) => cb(accounts);
+    ipcRenderer.on('accounts:updated', listener);
+    return () => ipcRenderer.removeListener('accounts:updated', listener);
+  },
+};
+
+contextBridge.exposeInMainWorld('easywrite', api);

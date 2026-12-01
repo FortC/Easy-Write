@@ -1,0 +1,316 @@
+export type PlatformId =
+  | 'fanqie'
+  | 'qidian'
+  | 'csdn'
+  | 'oschina'
+  | 'zhihu'
+  | 'wechat'
+  | 'xiaohongshu'
+  | 'douyin';
+
+export type PlatformCategory = 'novel' | 'media';
+
+export type PlatformContentFormat =
+  | 'plain'
+  | 'markdown'
+  | 'html'
+  | 'xhs-cards'
+  | 'douyin-script';
+
+export interface PlatformMeta {
+  id: PlatformId;
+  name: string;
+  shortName: string;
+  category: PlatformCategory;
+  accentColor: string;
+  badgeBg: string;
+  loginUrl: string;
+  editorUrl: string;
+  draftBoxUrl: string;
+  supportsApi: boolean;
+  supportsBrowserSession: boolean;
+  contentFormat: PlatformContentFormat;
+  recommendedWordRange: [number, number];
+  description: string;
+  draftBehaviorHint: string;
+}
+
+export type NovelPlatformStyle = 'fanqie' | 'qidian' | 'general';
+
+export type WorldRuleCategory =
+  | 'power'
+  | 'geography'
+  | 'faction'
+  | 'timeline'
+  | 'glossary'
+  | 'taboo';
+
+export interface WorldRule {
+  id: string;
+  category: WorldRuleCategory;
+  title: string;
+  content: string;
+  importance: 'core' | 'normal';
+}
+
+export interface NovelCharacter {
+  id: string;
+  name: string;
+  aliases: string[];
+  role: 'protagonist' | 'deuteragonist' | 'antagonist' | 'supporting';
+  realmOrIdentity: string;
+  personality: string;
+  motivation: string;
+  goldenFinger: string;
+  speechStyle: string;
+  relations: string;
+  status: string;
+}
+
+export interface NovelForeshadowing {
+  id: string;
+  title: string;
+  detail: string;
+  plantedChapterTitle: string;
+  plannedPayoff: string;
+  status: 'open' | 'resolved' | 'abandoned';
+}
+
+export interface NovelVolume {
+  id: string;
+  order: number;
+  title: string;
+  summary: string;
+  arcGoal: string;
+}
+
+export interface NovelChapter {
+  id: string;
+  volumeId: string;
+  order: number;
+  title: string;
+  outline: string;
+  targetWords: number;
+  wordCount: number;
+  content: string;
+  summary: string;
+  hook: string;
+  pacingTag: '铺垫' | '推进' | '小高潮' | '大高潮' | '反转' | '收束';
+  featuredCharacterIds: string[];
+  status: 'outline' | 'draft' | 'polished' | 'synced';
+  updatedAt: string;
+  syncedPlatforms: Partial<Record<'fanqie' | 'qidian', { syncedAt: string; draftUrl?: string }>>;
+}
+
+export interface NovelProject {
+  id: string;
+  title: string;
+  subtitle: string;
+  genre: string;
+  targetPlatform: NovelPlatformStyle;
+  blurb: string;
+  tags: string[];
+  coreConflict: string;
+  goldenThreeChaptersPlan: string;
+  worldRules: WorldRule[];
+  characters: NovelCharacter[];
+  foreshadowings: NovelForeshadowing[];
+  volumes: NovelVolume[];
+  chapters: NovelChapter[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface XhsSlide {
+  id: string;
+  index: number;
+  layout: 'cover' | 'points' | 'screenshot' | 'quote' | 'summary';
+  badge: string;
+  title: string;
+  subtitle?: string;
+  bullets: string[];
+  screenshotPath?: string;
+  themeColor: string;
+}
+
+export interface DouyinScene {
+  id: string;
+  index: number;
+  durationSec: number;
+  shotType: string;
+  visualCue: string;
+  voiceover: string;
+  subtitleText: string;
+  screenshotPath?: string;
+  bgmHint?: string;
+}
+
+export interface ArticleScreenshot {
+  id: string;
+  route: string;
+  label: string;
+  caption: string;
+  device: 'desktop' | 'laptop' | 'mobile';
+  frameStyle: 'macos' | 'browser' | 'minimal' | 'none';
+  rawPath: string;
+  styledPath?: string;
+  width: number;
+  height: number;
+  createdAt: string;
+}
+
+export interface MediaPlatformVariant {
+  platform: PlatformId;
+  title: string;
+  summary: string;
+  tags: string[];
+  content: string;
+  htmlContent?: string;
+  wechatThemeId?: string;
+  xhsSlides?: XhsSlide[];
+  douyinScript?: DouyinScene[];
+  coverImagePath?: string;
+  status: 'draft' | 'ready' | 'synced';
+  lastSyncedAt?: string;
+  lastSyncUrl?: string;
+  lastSyncMessage?: string;
+}
+
+export interface MediaArticle {
+  id: string;
+  title: string;
+  sourceType: 'prompt' | 'github' | 'local-project';
+  sourceRef: string;
+  prompt: string;
+  projectSnapshotId?: string;
+  screenshots: ArticleScreenshot[];
+  baseContent: string;
+  variants: Partial<Record<PlatformId, MediaPlatformVariant>>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProjectFileExcerpt {
+  relativePath: string;
+  language: string;
+  excerpt: string;
+}
+
+export interface ProjectSnapshot {
+  id: string;
+  name: string;
+  sourceType: 'github' | 'local';
+  repoUrl?: string;
+  localPath: string;
+  techStack: string[];
+  framework: string;
+  detectedRunCommand: string;
+  detectedInstallCommand?: string;
+  detectedPort: number;
+  suggestedRoutes: string[];
+  treeSummary: string;
+  readmeExcerpt: string;
+  coreExcerpts: ProjectFileExcerpt[];
+  architectureSummary: string;
+  highlights: string[];
+  analyzedAt: string;
+}
+
+export interface CaptureRouteSpec {
+  route: string;
+  label: string;
+  waitMs?: number;
+  selector?: string;
+  fullPage?: boolean;
+}
+
+export interface PlatformAccountState {
+  platform: PlatformId;
+  status: 'disconnected' | 'connected' | 'expired' | 'api_configured';
+  accountName?: string;
+  lastCheckedAt?: string;
+  mode: 'browser_session' | 'official_api' | 'export_only';
+  note?: string;
+}
+
+export interface DraftPushRecord {
+  id: string;
+  targetType: 'novel_chapter' | 'media_article';
+  targetId: string;
+  subId?: string;
+  platform: PlatformId;
+  title: string;
+  status: 'pending' | 'running' | 'success' | 'needs_user_action' | 'failed';
+  draftUrl?: string;
+  message: string;
+  createdAt: string;
+  finishedAt?: string;
+}
+
+export type AIProviderPreset =
+  | 'deepseek'
+  | 'openai'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'anthropic'
+  | 'ollama'
+  | 'custom';
+
+export interface AIProviderConfig {
+  preset: AIProviderPreset;
+  name: string;
+  apiBaseUrl: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  maxTokens: number;
+}
+
+export interface WeChatApiConfig {
+  appId: string;
+  appSecret: string;
+  defaultAuthor: string;
+}
+
+export interface CustomWebhookConfig {
+  enabled: boolean;
+  name: string;
+  endpointUrl: string;
+  authHeader?: string;
+}
+
+export interface AppSettings {
+  workspaceDir: string;
+  theme: 'light' | 'dark';
+  activeProvider: AIProviderPreset;
+  providers: Record<AIProviderPreset, AIProviderConfig>;
+  wechatApi: WeChatApiConfig;
+  customWebhook: CustomWebhookConfig;
+  githubToken: string;
+  bridgePort: number;
+  editorFontSize: number;
+  defaultNovelPlatform: NovelPlatformStyle;
+}
+
+export interface WorkspaceOverview {
+  novelsCount: number;
+  chaptersCount: number;
+  totalNovelWords: number;
+  articlesCount: number;
+  projectsCount: number;
+  screenshotsCount: number;
+  syncedDraftsCount: number;
+  connectedPlatformsCount: number;
+}
+
+export interface NovelChapterMetrics {
+  wordCount: number;
+  targetWords: number;
+  completionPct: number;
+  paragraphCount: number;
+  avgParagraphLength: number;
+  dialogueRatioPct: number;
+  hasEndingHook: boolean;
+  platformTips: string[];
+}

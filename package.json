@@ -1,0 +1,42 @@
+{
+  "name": "easywrite-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EasyWrite PC 端全能 AI 写作、项目图文仿真与多平台草稿分发工作台（含 Agent 友好型 CLI）",
+  "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",
+  "license": "MIT",
+  "homepage": "https://www.clblog.online",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FortC/Easy-Write.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FortC/Easy-Write/issues"
+  },
+  "keywords": [
+    "electron",
+    "ai-writing",
+    "novel",
+    "csdn",
+    "zhihu",
+    "wechat",
+    "xiaohongshu",
+    "douyin",
+    "cli",
+    "agent"
+  ],
+  "scripts": {
+    "dev": "pnpm --filter @easywrite/core build && pnpm --filter @easywrite/desktop dev",
+    "build:core": "pnpm --filter @easywrite/core build",
+    "build:cli": "pnpm --filter @easywrite/core build && pnpm --filter @easywrite/cli build",
+    "build:desktop": "pnpm --filter @easywrite/core build && pnpm --filter @easywrite/desktop build",
+    "build": "pnpm build:core && pnpm --filter @easywrite/cli build && pnpm --filter @easywrite/desktop build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @easywrite/core test && pnpm --filter @easywrite/cli test",
+    "cli": "node packages/cli/dist/index.cjs",
+    "package:win": "pnpm build && pnpm --filter @easywrite/desktop package:win"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

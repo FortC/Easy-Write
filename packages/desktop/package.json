@@ -1,0 +1,94 @@
+{
+  "name": "@easywrite/desktop",
+  "version": "1.0.0",
+  "description": "EasyWrite PC 端综合 AI 写作、项目仿真截图与多平台草稿分发桌面工作台",
+  "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",
+  "license": "MIT",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "build:electron": "tsup",
+    "build:renderer": "vite build",
+    "build": "pnpm build:electron && pnpm build:renderer",
+    "dev": "pnpm build:electron && concurrently -k -n renderer,electron \"pnpm dev:renderer\" \"wait-on http://127.0.0.1:5178 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5178 electron .\"",
+    "start": "pnpm build && electron .",
+    "typecheck": "tsc --noEmit",
+    "package:win": "pnpm build && electron-builder --win nsis --x64 --config.electronDist=node_modules/electron/dist"
+  },
+  "dependencies": {
+    "@easywrite/core": "workspace:*",
+    "highlight.js": "^11.11.1",
+    "lucide-react": "^0.475.0",
+    "marked": "^15.0.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.6",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^35.0.3",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.0.9",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "com.caoyuhao.easywrite",
+    "productName": "EasyWrite",
+    "copyright": "Copyright © 2026 Caoyuhao",
+    "npmRebuild": false,
+    "asar": true,
+    "directories": {
+      "buildResources": "assets",
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "../cli/dist/index.cjs",
+        "to": "cli/easywrite.cjs"
+      },
+      {
+        "from": "resources/cli",
+        "to": "cli"
+      }
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EasyWrite",
+      "artifactName": "EasyWrite-Setup-${version}.${ext}",
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ]
+    }
+  }
+}
