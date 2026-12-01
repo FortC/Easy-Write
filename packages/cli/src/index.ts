@@ -185,7 +185,7 @@ program
     const manifest = {
       name: 'easywrite',
       aliases: ['easywrite', 'ew'],
-      version: '1.0.0',
+      version: CLI_VERSION,
       jsonFlag: '--json',
       bridge: {
         url: getBridgeBaseUrl(storage, opts),
@@ -839,12 +839,28 @@ draftCmd
             htmlContent: htmlContent || renderMarkdownToWeChatHtml(content),
             coverImagePath,
           });
+          const msg = `已通过微信公众号官方 API 存入草稿箱（media_id: ${wxRes.mediaId}）`;
+          storage.recordDraftSync({
+            targetType,
+            targetId: id,
+            subId,
+            platform,
+            title,
+            content,
+            htmlContent,
+            summary,
+            tags,
+            coverImagePath,
+            status: 'success',
+            draftUrl: PLATFORMS.wechat.draftBoxUrl,
+            message: msg,
+          });
           results.push({
             platform,
             ok: true,
             mode: 'official_api',
             mediaId: wxRes.mediaId,
-            message: `已通过微信公众号官方 API 存入草稿箱（media_id: ${wxRes.mediaId}）`,
+            message: msg,
           });
           continue;
         } catch (err) {

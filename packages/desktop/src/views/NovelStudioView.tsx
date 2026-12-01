@@ -102,6 +102,22 @@ export function NovelStudioView() {
     }
   }, [activeChapter?.id]);
 
+  // Debounced auto-save so novel drafts never lose edits
+  useEffect(() => {
+    if (!activeNovel || !activeChapter) return;
+    if (
+      draftContent === (activeChapter.content || '') &&
+      draftTitle === (activeChapter.title || '') &&
+      draftOutline === (activeChapter.outline || '')
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void persistCurrentChapter();
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [draftContent, draftTitle, draftOutline, activeChapter?.id]);
+
   const metrics = useMemo(() => {
     if (!activeNovel || !activeChapter) return null;
     return evaluateNovelChapterMetrics(

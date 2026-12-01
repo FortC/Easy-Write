@@ -51,6 +51,9 @@ export function MediaStudioView() {
   const [wechatThemeId, setWechatThemeId] = useState('editorial-indigo');
   const [aiBusy, setAiBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchPlatforms, setBatchPlatforms] = useState<PlatformId[]>(['csdn', 'zhihu', 'oschina', 'wechat']);
+  const [savedHint, setSavedHint] = useState('');
   const [exportingXhs, setExportingXhs] = useState(false);
 
   // Local editable state for active platform variant
@@ -97,6 +100,18 @@ export function MediaStudioView() {
     }
     setSelectedXhsIndex(0);
   }, [activeArticle?.id, activePlatform, activeVariant?.title, activeVariant?.content]);
+
+  // Debounced auto-save so edits are always safely archived in local storage
+  useEffect(() => {
+    if (!activeArticle) return;
+    const prevTitle = activeVariant?.title ?? activeArticle.title;
+    const prevContent = activeVariant?.content ?? '';
+    if (varTitle === prevTitle && varContent === prevContent) return;
+    const timer = setTimeout(() => {
+      void persistVariant();
+    }, 950);
+    return () => clearTimeout(timer);
+  }, [varTitle, varContent, activeArticle?.id, activePlatform]);
 
   // Preload local screenshot data URLs for live Markdown / WeChat preview
   useEffect(() => {
@@ -176,6 +191,7 @@ export function MediaStudioView() {
         [activePlatform]: nextVariant,
       },
     });
+    setSavedHint(`已存档 ${new Date().toLocaleTimeString()}`);
   };
 
   const handleGeneratePlatform = async (platform: PlatformId) => {
@@ -297,7 +313,88 @@ export function MediaStudioView() {
     const next = varContent + block;
     setVarContent(next);
     void persistVariant({ content: next });
-    notify(`已将「${shot.label}」图文说明插入当前正文`, 'success');
+    notify(`已将「${shot.label}」图文说明插入当前正文（推送 CSDN/知乎时将自动上传官方图床）`, 'success');
+  };
+
+  const handlePickLocalImage = async () => {
+    if (!activeArticle) return;
+    const picked = await window.easywrite.pickImageFile();
+    if (!picked) return;
+    const norm = picked.replace(/\\/g, '/');
+    const baseName = norm.split('/').pop()?.replace(/\.[^.]+$/, '') || '配图';
+    const nextShot = {
+      id: `img_${Date.now().toString(36)}`,
+      route: 'local',
+      label: baseName,
+      caption: `${baseName}（本地插入配图）`,
+      device: 'desktop' as const,
+      frameStyle: 'none' as const,
+      rawPath: picked,
+      styledPath: picked,
+      width: 1200,
+      height: 800,
+      createdAt: new Date().toISOString(),
+    };
+    const nextContent = `${varContent}\n\n![${baseName}](${norm})\n`;
+    setVarContent(nextContent);
+    await saveArticle({
+      ...activeArticle,
+      screenshots: [...activeArticle.screenshots, nextShot],
+      variants: {
+        ...activeArticle.variants,
+        [activePlatform]: {
+          ...(activeVariant || {
+            platform: activePlatform,
+            title: varTitle || activeArticle.title,
+            summary: varSummary,
+            tags: varTags.split(/[,，、\s]+/).filter(Boolean),
+            content: nextContent,
+            status: 'draft' as const,
+          }),
+          content: nextContent,
+        },
+      },
+    });
+    notify(`已插入本地图片「${baseName}」，同步至 CSDN / 知乎 / 公众号时将自动上传至平台图床！`, 'success');
+  };
+
+  const handleBatchPushCurrent = async () => {
+    if (!activeArticle || batchPlatforms.length === 0) return;
+    await persistVariant();
+    setSyncing(true);
+    let ok = 0;
+    try {
+      for (const p of batchPlatforms) {
+        const v = activeArticle.variants[p];
+        const title = p === activePlatform ? varTitle : v?.title || activeArticle.title;
+        const content = p === activePlatform ? varContent : v?.content || activeArticle.baseContent || varContent;
+        const rec = await window.easywrite.pushDraft({
+          targetType: 'media_article',
+          targetId: activeArticle.id,
+          subId: p,
+          platform: p,
+          title,
+          content,
+          htmlContent:
+            p === 'wechat'
+              ? renderMarkdownToWeChatHtml(content, v?.wechatThemeId || wechatThemeId)
+              : undefined,
+          summary: v?.summary || varSummary || title,
+          tags: v?.tags || varTags.split(/[,，、\s]+/).filter(Boolean),
+          coverImagePath:
+            activeArticle.screenshots[0]?.styledPath || activeArticle.screenshots[0]?.rawPath,
+          keepWindowOpen: true,
+        });
+        if (rec.status === 'success') ok++;
+      }
+      await refreshAll();
+      setBatchModalOpen(false);
+      notify(`一键多平台同步完成：${ok}/${batchPlatforms.length} 个平台已落入草稿箱并更新软件本地存档！`, ok > 0 ? 'success' : 'warning');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '批量同步失败', 'error');
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const handleCopyFormatted = async () => {
@@ -509,7 +606,14 @@ export function MediaStudioView() {
                 className="ew-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
               >
                 {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                同步至 {PLATFORMS[activePlatform].shortName} 草稿箱
+                存档并推 {PLATFORMS[activePlatform].shortName} 草稿箱
+              </button>
+              <button
+                disabled={syncing}
+                onClick={() => setBatchModalOpen(true)}
+                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
+              >
+                一键多平台
               </button>
             </div>
           </div>
@@ -546,6 +650,13 @@ export function MediaStudioView() {
                 {/* Screenshot Strip for Instant Insertion */}
                 <div className="flex items-center gap-2 overflow-x-auto pt-1">
                   <button
+                    onClick={() => void handlePickLocalImage()}
+                    className="ew-btn-subtle inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    插入本地图片
+                  </button>
+                  <button
                     onClick={() => setNav('studio')}
                     className="ew-btn-subtle inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
                   >
@@ -562,6 +673,9 @@ export function MediaStudioView() {
                       插入图{idx + 1}：{shot.label}
                     </button>
                   ))}
+                  {savedHint && (
+                    <span className="ml-auto shrink-0 text-[11px] text-emerald-600">✓ {savedHint}</span>
+                  )}
                 </div>
               </div>
 
@@ -797,6 +911,63 @@ export function MediaStudioView() {
           >
             立即创建
           </button>
+        </div>
+      )}
+
+      {/* One-Click Multi-Platform Batch Push Modal */}
+      {batchModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => !syncing && setBatchModalOpen(false)}
+        >
+          <div
+            className="ew-card w-full max-w-lg space-y-4 rounded-2xl p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold">存档并一键同步至多个平台草稿箱</h3>
+            <p className="text-xs text-[var(--text-secondary)]">
+              同步前将自动保存至软件本地草稿存档；CSDN 与知乎会自动将文中的本地截图上传至平台官方图床后再写入正文（仅保存草稿，不自动发布）。
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {MEDIA_PLATFORMS.map((p) => {
+                const checked = batchPlatforms.includes(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() =>
+                      setBatchPlatforms((prev) =>
+                        prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold ${
+                      checked
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)]'
+                    }`}
+                  >
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.accentColor }} />
+                    {p.name}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setBatchModalOpen(false)}
+                className="ew-btn-subtle rounded-xl px-4 py-2 text-xs font-semibold"
+              >
+                取消
+              </button>
+              <button
+                disabled={syncing || batchPlatforms.length === 0}
+                onClick={() => void handleBatchPushCurrent()}
+                className="ew-btn-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-semibold"
+              >
+                {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                {syncing ? '正在逐平台写入草稿...' : `立即同步 (${batchPlatforms.length} 平台)`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

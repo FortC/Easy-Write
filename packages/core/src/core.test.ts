@@ -8,9 +8,13 @@ import {
   buildXhsSlidesFromMarkdown,
   countChineseWords,
   evaluateNovelChapterMetrics,
+  extractLocalImageRefs,
   generateNovelBlueprint,
   generatePlatformArticleVariant,
+  renderMarkdownToCleanHtml,
   renderMarkdownToWeChatHtml,
+  replaceLocalImageRefs,
+  splitMarkdownByLocalImages,
   WorkspaceStorage,
 } from './index.js';
 
@@ -125,5 +129,49 @@ describe('@easywrite/core', () => {
     expect(artFb).toBe(true);
     expect(variant.title).toContain('demo-web-app');
     expect(variant.content).toContain('demo-web-app');
+  });
+
+  it('extracts & replaces local image paths for CSDN, splits markdown for Zhihu, and auto-archives on recordDraftSync', () => {
+    const md =
+      '# 标题\n\n第一段说明。\n\n![首页截图](E:/shots/home.png)\n\n## 第二节\n\n![远程图](https://cdn.example.com/a.png)\n\n![次页截图](file:///E:/shots/sub.png)\n\n结尾总结。';
+
+    const localRefs = extractLocalImageRefs(md);
+    expect(localRefs.length).toBe(2);
+    expect(localRefs[0].normalizedPath).toBe('E:/shots/home.png');
+    expect(localRefs[1].normalizedPath).toBe('E:/shots/sub.png');
+
+    const replaced = replaceLocalImageRefs(md, {
+      'E:/shots/home.png': 'https://i-blog.csdnimg.cn/direct/aaa.png',
+      'file:///E:/shots/sub.png': 'https://i-blog.csdnimg.cn/direct/bbb.png',
+    });
+    expect(replaced).toContain('https://i-blog.csdnimg.cn/direct/aaa.png');
+    expect(replaced).toContain('https://i-blog.csdnimg.cn/direct/bbb.png');
+    expect(replaced).not.toContain('E:/shots/home.png');
+
+    const segments = splitMarkdownByLocalImages(md);
+    expect(segments.filter((s) => s.type === 'image').length).toBe(2);
+    expect(segments.filter((s) => s.type === 'markdown').length).toBe(3);
+
+    const zhihuHtml = renderMarkdownToCleanHtml('## 核心亮点\n\n- 极速同步\n- 自动传图');
+    expect(zhihuHtml).toContain('<h2>');
+    expect(zhihuHtml).toContain('<li>极速同步</li>');
+
+    // Auto-archive test when pushing a brand-new draft directly (e.g. from CLI/Bridge)
+    const wsDir = createTempDir('ew-sync-ws-');
+    const storage = new WorkspaceStorage(wsDir);
+    const archived = storage.recordDraftSync({
+      targetType: 'media_article',
+      targetId: 'cli',
+      platform: 'csdn',
+      title: '直接推送自动归档测试',
+      content: replaced,
+      status: 'success',
+      draftUrl: 'https://mp.csdn.net/mp_blog/creation/editor/12345',
+      message: 'CSDN 草稿写入成功',
+    });
+    const savedArticle = storage.getArticle(archived.archivedId);
+    expect(savedArticle).not.toBeNull();
+    expect(savedArticle?.variants.csdn?.status).toBe('synced');
+    expect(savedArticle?.variants.csdn?.lastSyncUrl).toContain('12345');
   });
 });

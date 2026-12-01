@@ -1,6 +1,6 @@
 {
   "name": "@easywrite/cli",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "EasyWrite Agent-friendly CLI for AI novel & multi-platform content creation, project screenshot capture, and draft pushing",
   "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",

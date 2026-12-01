@@ -8,7 +8,7 @@ import type {
   ProjectSnapshot,
   WorkspaceOverview,
 } from '@easywrite/core/shared';
-import type { RunnerStateDto } from '../../electron/preload';
+import type { DraftProgressDto, RunnerStateDto } from '../../electron/preload';
 
 export type NavSection = 'home' | 'novel' | 'media' | 'studio' | 'hub' | 'settings';
 
@@ -32,6 +32,7 @@ interface AppState {
   accounts: PlatformAccountState[];
   pushRecords: DraftPushRecord[];
   runnerState: RunnerStateDto;
+  draftProgress: DraftProgressDto | null;
   bridgeInfo: { running: boolean; port: number; cliPath: string } | null;
 
   activeNovelId: string | null;
@@ -59,6 +60,7 @@ interface AppState {
   saveArticle: (article: MediaArticle) => Promise<MediaArticle>;
   deleteArticle: (id: string) => Promise<void>;
   setRunnerState: (state: RunnerStateDto) => void;
+  setDraftProgress: (ev: DraftProgressDto | null) => void;
   setAccounts: (accounts: PlatformAccountState[]) => void;
 }
 
@@ -86,6 +88,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   accounts: [],
   pushRecords: [],
   runnerState: DEFAULT_RUNNER,
+  draftProgress: null,
   bridgeInfo: null,
 
   activeNovelId: null,
@@ -218,5 +221,6 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setRunnerState: (runnerState) => set({ runnerState }),
+  setDraftProgress: (draftProgress) => set({ draftProgress }),
   setAccounts: (accounts) => set({ accounts }),
 }));

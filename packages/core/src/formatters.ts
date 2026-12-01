@@ -371,8 +371,111 @@ export function adaptContentForPlatform(
 
   if (platform === 'zhihu') {
     const zhihuMd = trimmed.replace(/^@\[TOC\].*\n+/m, '');
-    return { formatted: zhihuMd };
+    return { formatted: zhihuMd, html: renderMarkdownToCleanHtml(zhihuMd) };
   }
 
   return { formatted: trimmed };
+}
+
+export interface LocalImageRef {
+  rawSrc: string;
+  normalizedPath: string;
+  alt: string;
+}
+
+export function normalizeLocalImagePath(src: string): string {
+  const cleaned = src.trim().replace(/^file:\/\/\/?/i, '');
+  try {
+    return decodeURIComponent(cleaned);
+  } catch {
+    return cleaned;
+  }
+}
+
+export function isRemoteOrDataUrl(src: string): boolean {
+  return /^(https?:|data:|\/\/)/i.test(src.trim());
+}
+
+/**
+ * 提取 Markdown 中引用的全部本地图片路径（排除 http/https/data URI）
+ */
+export function extractLocalImageRefs(markdown: string): LocalImageRef[] {
+  const refs: LocalImageRef[] = [];
+  const seen = new Set<string>();
+  const regex = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(markdown || '')) !== null) {
+    const alt = (m[1] || '').trim();
+    const rawSrc = (m[2] || '').trim().replace(/^<|>$/g, '');
+    if (!rawSrc || isRemoteOrDataUrl(rawSrc)) continue;
+    const normalizedPath = normalizeLocalImagePath(rawSrc);
+    if (!seen.has(rawSrc)) {
+      seen.add(rawSrc);
+      refs.push({ rawSrc, normalizedPath, alt });
+    }
+  }
+  return refs;
+}
+
+/**
+ * 将 Markdown 中的本地图片路径替换为已上传至平台 CDN 的 HTTPS 链接
+ */
+export function replaceLocalImageRefs(markdown: string, urlMap: Record<string, string>): string {
+  let out = markdown || '';
+  for (const [rawSrc, remoteUrl] of Object.entries(urlMap)) {
+    if (!remoteUrl) continue;
+    out = out.split(`(${rawSrc})`).join(`(${remoteUrl})`);
+    out = out.split(`(<${rawSrc}>)`).join(`(${remoteUrl})`);
+    const norm = normalizeLocalImagePath(rawSrc);
+    if (norm !== rawSrc) {
+      out = out.split(`(${norm})`).join(`(${remoteUrl})`);
+    }
+  }
+  return out;
+}
+
+export type MarkdownSegment =
+  | { type: 'markdown'; text: string }
+  | { type: 'image'; alt: string; rawSrc: string; normalizedPath: string };
+
+/**
+ * 按本地图片将 Markdown 拆分为有序片段，便于知乎 Draft.js 等富文本编辑器按段落粘贴 HTML 并原生上传本地配图
+ */
+export function splitMarkdownByLocalImages(markdown: string): MarkdownSegment[] {
+  const segments: MarkdownSegment[] = [];
+  const text = (markdown || '').replace(/^@\[TOC\].*\n+/m, '');
+  const regex = /!\[([^\]]*)\]\(([^)\n]+)\)/g;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = regex.exec(text)) !== null) {
+    const rawSrc = (m[2] || '').trim().replace(/^<|>$/g, '');
+    if (isRemoteOrDataUrl(rawSrc)) continue;
+
+    const before = text.slice(lastIdx, m.index).trim();
+    if (before) {
+      segments.push({ type: 'markdown', text: before });
+    }
+    segments.push({
+      type: 'image',
+      alt: (m[1] || '').trim(),
+      rawSrc,
+      normalizedPath: normalizeLocalImagePath(rawSrc),
+    });
+    lastIdx = m.index + m[0].length;
+  }
+
+  const tail = text.slice(lastIdx).trim();
+  if (tail) {
+    segments.push({ type: 'markdown', text: tail });
+  }
+  return segments;
+}
+
+/**
+ * 渲染适用于知乎 Draft.js / 开源中国 / 通用富文本编辑器的干净语义化 HTML（无复杂嵌套 section，粘贴保留标题/列表/引用/代码块）
+ */
+export function renderMarkdownToCleanHtml(markdown: string): string {
+  const cleanMd = (markdown || '').replace(/^@\[TOC\].*\n+/m, '');
+  return (marked.parse(cleanMd, { async: false }) as string).trim();
 }

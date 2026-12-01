@@ -40,6 +40,44 @@ export function isAIConfigured(config: AIProviderConfig): boolean {
   return Boolean(config.apiKey && config.apiKey.trim().length > 4);
 }
 
+export async function testAIConnection(
+  settings: AppSettings
+): Promise<{ ok: boolean; provider: string; model: string; latencyMs: number; message: string }> {
+  const cfg = getActiveAIConfig(settings);
+  if (!isAIConfigured(cfg)) {
+    return {
+      ok: false,
+      provider: cfg.name,
+      model: cfg.model || '(未填)',
+      latencyMs: 0,
+      message: `尚未配置 ${cfg.name} 的 API Key 或模型名称`,
+    };
+  }
+  const start = Date.now();
+  try {
+    const res = await callLLM(
+      settings,
+      [{ role: 'user', content: '请仅回复 OK' }],
+      { temperature: 0, maxTokens: 16 }
+    );
+    return {
+      ok: true,
+      provider: res.provider,
+      model: res.model,
+      latencyMs: Date.now() - start,
+      message: `连接成功（${res.provider} / ${res.model}，耗时 ${Date.now() - start}ms）`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      provider: cfg.name,
+      model: cfg.model,
+      latencyMs: Date.now() - start,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function callLLM(
   settings: AppSettings,
   messages: ChatMessage[],

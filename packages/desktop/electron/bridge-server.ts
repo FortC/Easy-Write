@@ -51,7 +51,7 @@ export class LocalAgentBridgeServer {
           return sendJson(res, 200, {
             ok: true,
             service: 'easywrite-desktop-bridge',
-            version: '1.0.0',
+            version: '1.1.0',
             workspaceDir: this.storage.workspaceDir,
             port: this.port,
           });

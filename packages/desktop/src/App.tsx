@@ -45,16 +45,31 @@ export function App() {
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const dismissToast = useAppStore((s) => s.dismissToast);
   const setRunnerState = useAppStore((s) => s.setRunnerState);
+  const setDraftProgress = useAppStore((s) => s.setDraftProgress);
   const setAccounts = useAppStore((s) => s.setAccounts);
+  const refreshAll = useAppStore((s) => s.refreshAll);
+  const draftProgress = useAppStore((s) => s.draftProgress);
   const [aboutOpen, setAboutOpen] = useState(false);
 
   useEffect(() => {
     void bootstrap();
     const unsubRunner = window.easywrite.onRunnerState((st) => setRunnerState(st));
     const unsubAccounts = window.easywrite.onAccountsUpdated((acc) => setAccounts(acc));
+    const unsubWorkspace = window.easywrite.onWorkspaceChanged(() => {
+      void refreshAll();
+    });
+    let progressTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubProgress = window.easywrite.onDraftProgress((ev) => {
+      setDraftProgress(ev);
+      if (progressTimer) clearTimeout(progressTimer);
+      progressTimer = setTimeout(() => setDraftProgress(null), 9000);
+    });
     return () => {
       unsubRunner();
       unsubAccounts();
+      unsubWorkspace();
+      unsubProgress();
+      if (progressTimer) clearTimeout(progressTimer);
     };
   }, []);
 
@@ -145,6 +160,14 @@ export function App() {
       {/* Command Palette & About Dialog */}
       <CommandPalette />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+
+      {/* Live Draft Sync Progress Indicator */}
+      {draftProgress && (
+        <div className="fixed bottom-5 left-24 z-40 flex items-center gap-2.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold shadow-xl">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent)]" />
+          <span className="text-[var(--text-primary)]">{draftProgress.message}</span>
+        </div>
+      )}
 
       {/* Toast Stack */}
       <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col gap-2">

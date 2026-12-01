@@ -732,6 +732,104 @@ export class WorkspaceStorage {
     return record;
   }
 
+  /**
+   * 推送草稿后自动将内容归档/同步回软件本地草稿库，并写入平台同步状态与草稿箱链接
+   */
+  public recordDraftSync(params: {
+    targetType: 'novel_chapter' | 'media_article';
+    targetId: string;
+    subId?: string;
+    platform: PlatformId;
+    title: string;
+    content: string;
+    htmlContent?: string;
+    summary?: string;
+    tags?: string[];
+    coverImagePath?: string;
+    status: DraftPushRecord['status'];
+    draftUrl?: string;
+    message: string;
+  }): { archivedId: string; targetType: 'novel_chapter' | 'media_article' } {
+    const now = new Date().toISOString();
+
+    if (params.targetType === 'novel_chapter') {
+      const novel = this.getNovel(params.targetId);
+      if (novel && (params.platform === 'fanqie' || params.platform === 'qidian')) {
+        const nextChapters = novel.chapters.map((ch) => {
+          if (ch.id !== params.subId) return ch;
+          return {
+            ...ch,
+            title: params.title || ch.title,
+            content: params.content || ch.content,
+            status: params.status === 'success' ? ('synced' as const) : ch.status,
+            updatedAt: now,
+            syncedPlatforms: {
+              ...ch.syncedPlatforms,
+              [params.platform]: {
+                syncedAt: now,
+                draftUrl: params.draftUrl,
+              },
+            },
+          };
+        });
+        this.saveNovel({ ...novel, chapters: nextChapters });
+      }
+      return { archivedId: params.targetId, targetType: 'novel_chapter' };
+    }
+
+    // media_article: update existing article OR auto-create archive if pushed directly via CLI/API
+    let article = this.getArticle(params.targetId);
+    if (!article) {
+      const newId =
+        params.targetId && params.targetId !== 'cli' ? params.targetId : generateId('art');
+      article = {
+        id: newId,
+        title: params.title || '未命名草稿',
+        sourceType: 'prompt',
+        sourceRef: '草稿同步自动归档',
+        prompt: params.summary || params.title || '',
+        screenshots: [],
+        baseContent: params.content,
+        variants: {},
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    const existingVariant = article.variants[params.platform];
+    const nextVariant = {
+      ...(existingVariant || {
+        platform: params.platform,
+        title: params.title,
+        summary: params.summary || '',
+        tags: params.tags || [],
+        content: params.content,
+        status: 'draft' as const,
+      }),
+      title: params.title || existingVariant?.title || article.title,
+      summary: params.summary ?? existingVariant?.summary ?? '',
+      tags: params.tags && params.tags.length > 0 ? params.tags : existingVariant?.tags || [],
+      content: params.content || existingVariant?.content || article.baseContent,
+      htmlContent: params.htmlContent ?? existingVariant?.htmlContent,
+      coverImagePath: params.coverImagePath ?? existingVariant?.coverImagePath,
+      status: params.status === 'success' ? ('synced' as const) : ('ready' as const),
+      lastSyncedAt: now,
+      lastSyncUrl: params.draftUrl,
+      lastSyncMessage: params.message,
+    };
+
+    const saved = this.saveArticle({
+      ...article,
+      title: article.title || params.title,
+      baseContent: article.baseContent || params.content,
+      variants: {
+        ...article.variants,
+        [params.platform]: nextVariant,
+      },
+    });
+    return { archivedId: saved.id, targetType: 'media_article' };
+  }
+
   // ===== Overview Metrics =====
   public getOverview(): WorkspaceOverview {
     const novels = this.listNovels();

@@ -8,6 +8,7 @@ import {
   generateNovelChapterText,
   generatePlatformArticleVariant,
   summarizeNovelChapter,
+  testAIConnection,
   WorkspaceStorage,
   type AppSettings,
   type ArticleScreenshot,
@@ -34,7 +35,18 @@ const runner = new ProjectSandboxRunner({
   },
 });
 
-const connector = new PlatformConnectorManager(storage);
+const connector = new PlatformConnectorManager(storage, {
+  onWorkspaceChanged: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workspace:changed');
+    }
+  },
+  onProgress: (ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('draft:progress', ev);
+    }
+  },
+});
 const bridge = new LocalAgentBridgeServer(storage, runner, connector);
 
 function resolveCliEntryPath(): string {
@@ -103,11 +115,21 @@ function registerIpcHandlers(): void {
     }
     return storage.saveSettings(patch);
   });
+  ipcMain.handle('ai:testConnection', () => testAIConnection(storage.getSettings()));
 
   ipcMain.handle('dialog:pickFolder', async () => {
     const res = await dialog.showOpenDialog({
       properties: ['openDirectory'],
       title: '选择本地项目或工作空间目录',
+    });
+    return res.canceled ? null : res.filePaths[0] || null;
+  });
+
+  ipcMain.handle('dialog:pickImage', async () => {
+    const res = await dialog.showOpenDialog({
+      properties: ['openFile'],
+      title: '选择本地图片插入文章（同步时自动上传图床）',
+      filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
     return res.canceled ? null : res.filePaths[0] || null;
   });
@@ -307,8 +329,8 @@ function registerIpcHandlers(): void {
       }
     })
   );
-  ipcMain.handle('accounts:draftBox', (_e, platform: PlatformId) =>
-    connector.openDraftBoxWindow(platform)
+  ipcMain.handle('accounts:draftBox', (_e, platform: PlatformId, customUrl?: string) =>
+    connector.openDraftBoxWindow(platform, customUrl)
   );
   ipcMain.handle('accounts:disconnect', (_e, platform: PlatformId) =>
     connector.disconnectPlatform(platform)

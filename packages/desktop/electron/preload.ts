@@ -41,13 +41,27 @@ export interface AppMetaDto {
   license: string;
 }
 
+export interface DraftProgressDto {
+  platform: PlatformId;
+  stage: string;
+  message: string;
+}
+
 export interface EasyWriteAPI {
   // Overview & Settings
   getAppMeta: () => Promise<AppMetaDto>;
   getOverview: () => Promise<WorkspaceOverview>;
   getSettings: () => Promise<AppSettings>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
+  testAiConnection: () => Promise<{
+    ok: boolean;
+    provider: string;
+    model: string;
+    latencyMs: number;
+    message: string;
+  }>;
   pickFolder: () => Promise<string | null>;
+  pickImageFile: () => Promise<string | null>;
   openPath: (targetPath: string) => Promise<void>;
   copyRichText: (payload: { text: string; html?: string }) => Promise<boolean>;
   getBridgeInfo: () => Promise<{ running: boolean; port: number; cliPath: string }>;
@@ -113,7 +127,7 @@ export interface EasyWriteAPI {
   listAccounts: () => Promise<PlatformAccountState[]>;
   checkAllAccounts: () => Promise<PlatformAccountState[]>;
   openPlatformLogin: (platform: PlatformId) => Promise<{ opened: boolean; url: string }>;
-  openPlatformDraftBox: (platform: PlatformId) => Promise<{ opened: boolean; url: string }>;
+  openPlatformDraftBox: (platform: PlatformId, customUrl?: string) => Promise<{ opened: boolean; url: string }>;
   disconnectPlatform: (platform: PlatformId) => Promise<PlatformAccountState[]>;
   pushDraft: (input: {
     targetType: 'novel_chapter' | 'media_article';
@@ -137,6 +151,8 @@ export interface EasyWriteAPI {
   onAiChunk: (cb: (payload: { streamId: string; chunk: string }) => void) => () => void;
   onRunnerState: (cb: (state: RunnerStateDto) => void) => () => void;
   onAccountsUpdated: (cb: (accounts: PlatformAccountState[]) => void) => () => void;
+  onWorkspaceChanged: (cb: () => void) => () => void;
+  onDraftProgress: (cb: (ev: DraftProgressDto) => void) => () => void;
 }
 
 const api: EasyWriteAPI = {
@@ -144,7 +160,9 @@ const api: EasyWriteAPI = {
   getOverview: () => ipcRenderer.invoke('workspace:overview'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
+  testAiConnection: () => ipcRenderer.invoke('ai:testConnection'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
+  pickImageFile: () => ipcRenderer.invoke('dialog:pickImage'),
   openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
   copyRichText: (payload) => ipcRenderer.invoke('clipboard:write', payload),
   getBridgeInfo: () => ipcRenderer.invoke('bridge:info'),
@@ -175,7 +193,8 @@ const api: EasyWriteAPI = {
   listAccounts: () => ipcRenderer.invoke('accounts:list'),
   checkAllAccounts: () => ipcRenderer.invoke('accounts:checkAll'),
   openPlatformLogin: (platform) => ipcRenderer.invoke('accounts:login', platform),
-  openPlatformDraftBox: (platform) => ipcRenderer.invoke('accounts:draftBox', platform),
+  openPlatformDraftBox: (platform, customUrl) =>
+    ipcRenderer.invoke('accounts:draftBox', platform, customUrl),
   disconnectPlatform: (platform) => ipcRenderer.invoke('accounts:disconnect', platform),
   pushDraft: (input) => ipcRenderer.invoke('draft:push', input),
   listPushRecords: () => ipcRenderer.invoke('draft:records'),
@@ -197,6 +216,16 @@ const api: EasyWriteAPI = {
     const listener = (_e: Electron.IpcRendererEvent, accounts: PlatformAccountState[]) => cb(accounts);
     ipcRenderer.on('accounts:updated', listener);
     return () => ipcRenderer.removeListener('accounts:updated', listener);
+  },
+  onWorkspaceChanged: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('workspace:changed', listener);
+    return () => ipcRenderer.removeListener('workspace:changed', listener);
+  },
+  onDraftProgress: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: DraftProgressDto) => cb(ev);
+    ipcRenderer.on('draft:progress', listener);
+    return () => ipcRenderer.removeListener('draft:progress', listener);
   },
 };
 

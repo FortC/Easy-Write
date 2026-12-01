@@ -21,6 +21,8 @@ export function SettingsView() {
   const [draft, setDraft] = useState<AppSettings | null>(settings);
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
     if (settings) setDraft(structuredClone(settings));
@@ -55,6 +57,23 @@ export function SettingsView() {
     }
   };
 
+  const handleTestAi = async () => {
+    setTestingAi(true);
+    setTestResult(null);
+    try {
+      await saveSettings(draft);
+      const res = await window.easywrite.testAiConnection();
+      setTestResult({ ok: res.ok, message: res.message });
+      notify(res.message, res.ok ? 'success' : 'error');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '连接测试异常';
+      setTestResult({ ok: false, message: msg });
+      notify(msg, 'error');
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   const handlePickWorkspace = async () => {
     const dir = await window.easywrite.pickFolder();
     if (dir) {
@@ -72,15 +91,37 @@ export function SettingsView() {
               所有 API Key 与配置均仅保存在您本机工作空间目录，不上传至任何第三方中转服务器。
             </p>
           </div>
-          <button
-            disabled={saving}
-            onClick={() => void handleSave()}
-            className="ew-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold"
-          >
-            <Save className="h-4 w-4" />
-            {saving ? '保存中...' : '保存全部设置'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={testingAi}
+              onClick={() => void handleTestAi()}
+              className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold"
+            >
+              {testingAi ? '测试连接中...' : '测试 AI 连通性'}
+            </button>
+            <button
+              disabled={saving}
+              onClick={() => void handleSave()}
+              className="ew-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? '保存中...' : '保存全部设置'}
+            </button>
+          </div>
         </div>
+
+        {testResult && (
+          <div
+            className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+              testResult.ok
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'
+            }`}
+          >
+            {testResult.ok ? '✓ ' : '✗ '}
+            {testResult.message}
+          </div>
+        )}
 
         {/* AI Model Provider Section */}
         <div className="ew-card space-y-4 rounded-2xl p-6">
