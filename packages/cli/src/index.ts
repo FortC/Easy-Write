@@ -221,8 +221,10 @@ program
         'easywrite draft push <id> --to csdn,zhihu,oschina,wechat,fanqie,qidian,xiaohongshu,douyin --json',
         'easywrite xhs export <article-id> --json',
         'easywrite metrics summary --json',
+        'easywrite metrics sync [--platform <id>] --json',
         'easywrite metrics record --platform <id> --followers <n> --views <n> --engagement <pct> --json',
         'easywrite schedule list / add --title <t> --date <iso> --platforms csdn,zhihu --json',
+        'easywrite swarm profiles / missions / dispatch --topic <t> --platforms csdn,zhihu,wechat [--engine picoclaw|claude|builtin_ai] --json',
         'easywrite notify feishu [--title <t>] --json',
       ],
       safetyPolicy: '草稿推送仅执行保存草稿动作，绝不自动公开发布，绝不绕过平台人机校验。',
@@ -1026,8 +1028,80 @@ metricsCmd
     if (cmdOpts.delta7d !== undefined) patch.followersDelta7d = Number(cmdOpts.delta7d);
     if (cmdOpts.views !== undefined) patch.totalViews = Number(cmdOpts.views);
     if (cmdOpts.engagement !== undefined) patch.engagementRatePct = Number(cmdOpts.engagement);
-    const updated = storage.updatePlatformStats(p, patch);
+    const updated = storage.updatePlatformStats(p, { ...patch, dataSource: 'cli' });
     printResult(opts, 'metrics.record', storage, updated.find((x) => x.platform === p));
+  });
+
+metricsCmd
+  .command('sync')
+  .description('通过桌面端持久化登录会话自动采集已授权平台的真实粉丝与曝光数据（需桌面端在线）')
+  .option('--platform <platform>', '仅同步单个平台，省略则同步全部已授权平台')
+  .action(async (cmdOpts: Record<string, string>) => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const res = await callBridge(storage, opts, '/api/metrics/sync', 'POST', {
+      platform: cmdOpts.platform || undefined,
+    });
+    if (!res.ok) printError(opts, 'metrics.sync', res.error || '桌面端未在线');
+    printResult(opts, 'metrics.sync', storage, res.data);
+  });
+
+// ===== 12. Multi-Agent Swarm Dispatch (PicoClaw / Claude / OpenClaw / Built-in AI) =====
+const swarmCmd = program
+  .command('swarm')
+  .description('派出多个子代理 Agent（如 PicoClaw / Claude Code / 内置并发 AI）并行写稿并自动存草稿');
+
+swarmCmd
+  .command('profiles')
+  .description('列出当前配置的子代理写手配置')
+  .action(() => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const profiles = storage.listAgentProfiles();
+    printResult(opts, 'swarm.profiles', storage, profiles, () =>
+      profiles.map((p) => `[${p.engine}] ${p.name} (${p.platforms.join(',')})`).join('\n')
+    );
+  });
+
+swarmCmd
+  .command('dispatch')
+  .description('派出多个子代理并行写多平台文章并自动同步草稿箱（需桌面端在线）')
+  .requiredOption('--topic <topic>', '文章主题、要求或 GitHub 仓库地址')
+  .option('--platforms <list>', '目标平台列表', 'csdn,zhihu,wechat')
+  .option('--engine <engine>', '指定子代理引擎（picoclaw | claude | openclaw | codex | builtin_ai）')
+  .option('--no-auto-push', '仅本地存档，不自动推送草稿箱')
+  .option('--fallback', '外部 CLI 未安装时自动回退内置并发 AI', false)
+  .action(async (cmdOpts: Record<string, unknown>) => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const platforms = String(cmdOpts.platforms || 'csdn,zhihu,wechat')
+      .split(',')
+      .map((s) => s.trim() as PlatformId)
+      .filter((p) => p in PLATFORMS);
+    const res = await callBridge(storage, opts, '/api/swarm/dispatch', 'POST', {
+      topic: String(cmdOpts.topic || ''),
+      platforms,
+      dispatchMode: cmdOpts.engine ? 'engine' : 'auto',
+      preferredEngine: cmdOpts.engine ? String(cmdOpts.engine) : undefined,
+      autoPushDraft: cmdOpts.autoPush !== false,
+      fallbackToBuiltinAi: Boolean(cmdOpts.fallback),
+    });
+    if (!res.ok) printError(opts, 'swarm.dispatch', res.error || '派单失败（请确保桌面端正在运行）');
+    printResult(opts, 'swarm.dispatch', storage, res.data);
+  });
+
+swarmCmd
+  .command('missions')
+  .description('查看子代理派单任务与完成状态')
+  .action(() => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const missions = storage.listSwarmMissions();
+    printResult(opts, 'swarm.missions', storage, missions, () =>
+      missions
+        .map((m) => `[${m.status}] ${m.id}  ${m.topic.slice(0, 32)} (${m.tasks.length} 子代理)`)
+        .join('\n')
+    );
   });
 
 const scheduleCmd = program.command('schedule').description('内容分发排期日历管理');

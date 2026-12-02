@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AgentEngineStatus,
+  AgentEngineType,
+  AgentWorkerProfile,
   AppSettings,
   ArticleScreenshot,
   CaptureRouteSpec,
@@ -12,8 +15,10 @@ import type {
   NovelProject,
   PlatformAccountState,
   PlatformId,
+  PlatformMetricsSyncResult,
   PlatformSnapshotMetric,
   ProjectSnapshot,
+  SwarmMission,
   VariantPerformanceMetrics,
   WorkspaceOverview,
   XhsSlide,
@@ -50,6 +55,25 @@ export interface DraftProgressDto {
   message: string;
 }
 
+export interface MetricsSyncProgressDto {
+  platform: PlatformId;
+  stage: 'checking' | 'loading' | 'parsing' | 'done' | 'skipped' | 'error';
+  message: string;
+}
+
+export interface DispatchSwarmDto {
+  topic: string;
+  platforms: PlatformId[];
+  projectSnapshotId?: string;
+  dispatchMode: 'auto' | 'engine' | 'profile';
+  preferredEngine?: AgentEngineType;
+  workerProfileId?: string;
+  autoPushDraft?: boolean;
+  notifyFeishu?: boolean;
+  fallbackToBuiltinAi?: boolean;
+  maxConcurrency?: number;
+}
+
 export interface EasyWriteAPI {
   // Overview & Settings
   getAppMeta: () => Promise<AppMetaDto>;
@@ -62,6 +86,17 @@ export interface EasyWriteAPI {
     platform: PlatformId;
     patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>>;
   }) => Promise<PlatformSnapshotMetric[]>;
+  syncAllPlatformMetrics: () => Promise<PlatformMetricsSyncResult[]>;
+  syncPlatformMetrics: (platform: PlatformId) => Promise<PlatformMetricsSyncResult>;
+  resetPlatformStats: () => Promise<PlatformSnapshotMetric[]>;
+  detectAgentEngines: () => Promise<AgentEngineStatus[]>;
+  listAgentProfiles: () => Promise<AgentWorkerProfile[]>;
+  saveAgentProfile: (profile: AgentWorkerProfile) => Promise<AgentWorkerProfile>;
+  deleteAgentProfile: (id: string) => Promise<boolean>;
+  listSwarmMissions: () => Promise<SwarmMission[]>;
+  dispatchSwarmMission: (input: DispatchSwarmDto) => Promise<SwarmMission>;
+  cancelSwarmMission: (missionId: string) => Promise<SwarmMission | null>;
+  deleteSwarmMission: (id: string) => Promise<boolean>;
   updateVariantMetrics: (input: {
     articleId: string;
     platform: PlatformId;
@@ -177,6 +212,8 @@ export interface EasyWriteAPI {
   onAccountsUpdated: (cb: (accounts: PlatformAccountState[]) => void) => () => void;
   onWorkspaceChanged: (cb: () => void) => () => void;
   onDraftProgress: (cb: (ev: DraftProgressDto) => void) => () => void;
+  onMetricsSyncProgress: (cb: (ev: MetricsSyncProgressDto) => void) => () => void;
+  onSwarmMissionUpdated: (cb: (mission: SwarmMission) => void) => () => void;
 }
 
 const api: EasyWriteAPI = {
@@ -187,6 +224,17 @@ const api: EasyWriteAPI = {
   saveSchedule: (item) => ipcRenderer.invoke('schedules:save', item),
   deleteSchedule: (id) => ipcRenderer.invoke('schedules:delete', id),
   updatePlatformStats: (input) => ipcRenderer.invoke('metrics:updatePlatform', input),
+  syncAllPlatformMetrics: () => ipcRenderer.invoke('metrics:syncAll'),
+  syncPlatformMetrics: (platform) => ipcRenderer.invoke('metrics:syncPlatform', platform),
+  resetPlatformStats: () => ipcRenderer.invoke('metrics:resetStats'),
+  detectAgentEngines: () => ipcRenderer.invoke('swarm:detectEngines'),
+  listAgentProfiles: () => ipcRenderer.invoke('swarm:listProfiles'),
+  saveAgentProfile: (profile) => ipcRenderer.invoke('swarm:saveProfile', profile),
+  deleteAgentProfile: (id) => ipcRenderer.invoke('swarm:deleteProfile', id),
+  listSwarmMissions: () => ipcRenderer.invoke('swarm:listMissions'),
+  dispatchSwarmMission: (input) => ipcRenderer.invoke('swarm:dispatch', input),
+  cancelSwarmMission: (missionId) => ipcRenderer.invoke('swarm:cancel', missionId),
+  deleteSwarmMission: (id) => ipcRenderer.invoke('swarm:deleteMission', id),
   updateVariantMetrics: (input) => ipcRenderer.invoke('metrics:updateVariant', input),
   sendFeishuDailyCard: (input) => ipcRenderer.invoke('feishu:sendCard', input),
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -259,6 +307,16 @@ const api: EasyWriteAPI = {
     const listener = (_e: Electron.IpcRendererEvent, ev: DraftProgressDto) => cb(ev);
     ipcRenderer.on('draft:progress', listener);
     return () => ipcRenderer.removeListener('draft:progress', listener);
+  },
+  onMetricsSyncProgress: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: MetricsSyncProgressDto) => cb(ev);
+    ipcRenderer.on('metrics:syncProgress', listener);
+    return () => ipcRenderer.removeListener('metrics:syncProgress', listener);
+  },
+  onSwarmMissionUpdated: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, mission: SwarmMission) => cb(mission);
+    ipcRenderer.on('swarm:missionUpdated', listener);
+    return () => ipcRenderer.removeListener('swarm:missionUpdated', listener);
   },
 };
 

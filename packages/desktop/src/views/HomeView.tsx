@@ -3,12 +3,14 @@ import {
   ArrowUpRight,
   Bell,
   BookOpen,
+  Bot,
   CalendarDays,
   ChevronRight,
   Edit3,
   Loader2,
   Maximize2,
   Minimize2,
+  RefreshCw,
   Send,
   Sparkles,
   X,
@@ -52,40 +54,59 @@ function getChartPlatformColor(p: PlatformId): string {
   return p === 'douyin' ? 'var(--plat-douyin)' : PLATFORMS[p].accentColor;
 }
 
-function buildSparklinePoints(
+function buildRealSparklinePoints(
   platform: PlatformId,
   dailyMetrics: DailyActivityMetric[],
   snapshot: PlatformSnapshotMetric
 ): number[] {
+  // Never draw a colored growth curve for platforms without real synced/manual metrics
+  if (!snapshot.dataSource || snapshot.dataSource === 'none') return [];
   const recent = dailyMetrics.slice(-12);
-  if (recent.length >= 4) {
-    const raw = recent.map((d, idx) => {
-      const v =
-        (d.viewsByPlatform[platform] || 0) +
-        (d.wordsByPlatform[platform] || 0) * 0.35 +
-        (d.followersDeltaByPlatform[platform] || 0) * 18;
-      return v > 0 ? v : Math.max(12, Math.round((snapshot.followers * 0.04 + idx * 7) % 90 + 18));
-    });
-    return raw;
+  const series = recent.map(
+    (d) =>
+      (d.viewsByPlatform[platform] || 0) +
+      (d.followersDeltaByPlatform[platform] || 0) * 15
+  );
+  if (series.some((v) => v > 0)) {
+    return series.length >= 2 ? series : [0, series[0]];
   }
-  const base = Math.max(20, snapshot.followers * 0.08);
-  return [0.72, 0.85, 0.78, 0.96, 0.9, 1.08, 1.02, 1.18, 1.12, 1.28].map((m) => Math.round(base * m));
+  if (snapshot.followers > 0 || snapshot.totalViews > 0) {
+    const val = Math.max(1, snapshot.followers || snapshot.totalViews);
+    const prev = Math.max(0, val - Math.max(0, snapshot.followersDelta7d));
+    return [prev, Math.round((prev + val) / 2), val];
+  }
+  return [];
 }
 
 function AreaSparkline({ values, color, id }: { values: number[]; color: string; id: string }) {
   const w = 160;
-  const h = 38;
+  const h = 36;
+  if (values.length < 2) {
+    return (
+      <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-9 w-full">
+        <line
+          x1={0}
+          x2={w}
+          y1={h - 6}
+          y2={h - 6}
+          stroke="var(--border-strong)"
+          strokeDasharray="3 4"
+          strokeWidth="1.2"
+        />
+      </svg>
+    );
+  }
+
   const padY = 4;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = Math.max(1, max - min);
   const pts = values.map((v, i) => {
-    const x = values.length <= 1 ? w : (i / (values.length - 1)) * w;
+    const x = (i / (values.length - 1)) * w;
     const y = h - padY - ((v - min) / span) * (h - padY * 2);
     return [x, y] as const;
   });
 
-  // Smooth cubic bezier path
   let linePath = '';
   for (let i = 0; i < pts.length; i++) {
     const [x, y] = pts[i];
@@ -104,7 +125,7 @@ function AreaSparkline({ values, color, id }: { values: number[]; color: string;
     <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-9 w-full overflow-visible">
       <defs>
         <linearGradient id={`sp-${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.26" />
+          <stop offset="0%" stopColor={color} stopOpacity="0.24" />
           <stop offset="100%" stopColor={color} stopOpacity="0.01" />
         </linearGradient>
       </defs>
@@ -117,7 +138,7 @@ function AreaSparkline({ values, color, id }: { values: number[]; color: string;
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx={last[0]} cy={last[1]} r="2.8" fill={color} />
+      <circle cx={last[0]} cy={last[1]} r="2.6" fill={color} />
     </svg>
   );
 }
@@ -125,9 +146,13 @@ function AreaSparkline({ values, color, id }: { values: number[]; color: string;
 function StackedActivityChart({
   dailyMetrics,
   mode,
+  onSyncReal,
+  onOpenAgents,
 }: {
   dailyMetrics: DailyActivityMetric[];
   mode: 'followers' | 'words';
+  onSyncReal: () => void;
+  onOpenAgents: () => void;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const days = dailyMetrics.slice(-14);
@@ -158,6 +183,44 @@ function StackedActivityChart({
     });
   }, [days, mode]);
 
+  const hasAnyBars = computed.some((c) => c.total > 0);
+
+  if (!hasAnyBars) {
+    return (
+      <div className="mt-3 flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-subtle)]/60 px-4 py-6 text-center">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">
+          {mode === 'followers'
+            ? '暂无已采集的平台粉丝/曝光走势（绝不使用假数据）'
+            : '暂无每日创作字数走势记录'}
+        </div>
+        <p className="mt-1 max-w-sm text-[11px] leading-relaxed text-[var(--text-muted)]">
+          {mode === 'followers'
+            ? '前往「草稿箱」登录你使用的平台后，点击「采集真实数据」即可自动拉取真实粉丝与阅读趋势。'
+            : '每次写作存档、推送草稿或派出子代理写完文章后，系统都会自动沉淀真实的每日产出柱状图。'}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {mode === 'followers' ? (
+            <button
+              onClick={onSyncReal}
+              className="ew-btn-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold"
+            >
+              <RefreshCw className="h-3 w-3" />
+              采集已授权平台真实数据
+            </button>
+          ) : (
+            <button
+              onClick={onOpenAgents}
+              className="ew-btn-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[11.5px] font-semibold"
+            >
+              <Bot className="h-3.5 w-3.5" />
+              派出子代理写第一篇
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const maxTotal = Math.max(10, ...computed.map((c) => c.total));
   const chartW = 500;
   const chartH = 158;
@@ -165,13 +228,11 @@ function StackedActivityChart({
   const bottomPad = 22;
   const plotH = chartH - topPad - bottomPad;
   const colW = chartW / Math.max(1, computed.length);
-  const barW = Math.min(20, Math.max(10, colW * 0.56));
-
+  const barW = Math.min(24, Math.max(12, colW * 0.48));
   const hovered = hoverIdx !== null ? computed[hoverIdx] : null;
 
   return (
     <div className="relative flex flex-1 flex-col justify-end">
-      {/* Interactive Hover Tooltip */}
       {hovered && (
         <div className="pointer-events-none absolute right-1 top-0 z-20 rounded-xl bg-[#1d1d1f]/92 px-3 py-2 text-[11px] text-white shadow-lg backdrop-blur-md">
           <div className="font-semibold">
@@ -180,8 +241,8 @@ function StackedActivityChart({
           </div>
           <div className="mt-0.5 text-white/80 ew-tabular">
             {mode === 'followers'
-              ? `净增粉 +${hovered.rawFollowers} · 曝光 ${formatCompactNum(hovered.rawViews)}`
-              : `当日创作 ${hovered.rawWords.toLocaleString()} 字`}
+              ? `净增粉 +${hovered.rawFollowers} · 曝光 +${formatCompactNum(hovered.rawViews)}`
+              : `当日真实创作 ${hovered.rawWords.toLocaleString()} 字`}
           </div>
         </div>
       )}
@@ -191,7 +252,6 @@ function StackedActivityChart({
         className="h-[164px] w-full select-none overflow-visible"
         onMouseLeave={() => setHoverIdx(null)}
       >
-        {/* Subtle horizontal reference lines */}
         {[0.25, 0.5, 0.75, 1].map((ratio) => {
           const y = topPad + plotH * (1 - ratio);
           return (
@@ -215,12 +275,7 @@ function StackedActivityChart({
           const isHovered = hoverIdx === i;
 
           return (
-            <g
-              key={day.date}
-              onMouseEnter={() => setHoverIdx(i)}
-              className="cursor-pointer"
-            >
-              {/* Invisible full-column hover target */}
+            <g key={day.date} onMouseEnter={() => setHoverIdx(i)} className="cursor-pointer">
               <rect
                 x={i * colW}
                 y={0}
@@ -230,7 +285,6 @@ function StackedActivityChart({
                 rx="6"
               />
 
-              {/* Milestone dashed vertical stem + label pill (Maitian style) */}
               {day.milestone && (
                 <g>
                   <line
@@ -262,7 +316,6 @@ function StackedActivityChart({
                 </g>
               )}
 
-              {/* Stacked bar segments */}
               {day.segments.map((seg, sIdx) => {
                 const segH = Math.max(2.5, (seg.value / maxTotal) * plotH);
                 yCursor -= segH;
@@ -283,8 +336,7 @@ function StackedActivityChart({
                 );
               })}
 
-              {/* X-axis tick label */}
-              {(i % 2 === 0 || i === computed.length - 1) && (
+              {(i % 2 === 0 || i === computed.length - 1 || computed.length <= 7) && (
                 <text
                   x={cx}
                   y={chartH - 5}
@@ -314,6 +366,8 @@ export function HomeView() {
   const articles = useAppStore((s) => s.articles);
   const accounts = useAppStore((s) => s.accounts);
   const pushRecords = useAppStore((s) => s.pushRecords);
+  const swarmMissions = useAppStore((s) => s.swarmMissions);
+  const syncingMetrics = useAppStore((s) => s.syncingMetrics);
   const kioskMode = useAppStore((s) => s.kioskMode);
   const setKioskMode = useAppStore((s) => s.setKioskMode);
   const setNav = useAppStore((s) => s.setNav);
@@ -321,12 +375,16 @@ export function HomeView() {
   const setActiveArticle = useAppStore((s) => s.setActiveArticle);
   const saveArticle = useAppStore((s) => s.saveArticle);
   const updatePlatformStats = useAppStore((s) => s.updatePlatformStats);
+  const syncAllPlatformMetrics = useAppStore((s) => s.syncAllPlatformMetrics);
+  const syncPlatformMetrics = useAppStore((s) => s.syncPlatformMetrics);
   const refreshAll = useAppStore((s) => s.refreshAll);
   const notify = useAppStore((s) => s.notify);
 
   const [heroIdx, setHeroIdx] = useState(0);
   const [heroCoverDataUrl, setHeroCoverDataUrl] = useState<string | null>(null);
-  const [chartMode, setChartMode] = useState<'followers' | 'words'>('followers');
+  const [chartMode, setChartMode] = useState<'followers' | 'words'>(() =>
+    dashboard?.hasRealPlatformData ? 'followers' : 'words'
+  );
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickInput, setQuickInput] = useState('');
   const [quickBusy, setQuickBusy] = useState<'media' | 'novel' | null>(null);
@@ -334,7 +392,6 @@ export function HomeView() {
   const [editingStat, setEditingStat] = useState<PlatformSnapshotMetric | null>(null);
   const [savingStat, setSavingStat] = useState(false);
 
-  // Build Hero Carousel slides (latest articles + active novel)
   const heroSlides = useMemo<HeroSlide[]>(() => {
     const slides: HeroSlide[] = [];
     for (const art of articles.slice(0, 2)) {
@@ -362,7 +419,6 @@ export function HomeView() {
 
   const currentHero = heroSlides[heroIdx % Math.max(1, heroSlides.length)] || null;
 
-  // Load actual screenshot data URL for the Hero cover if available
   useEffect(() => {
     let active = true;
     if (currentHero?.kind === 'article' && currentHero.data.screenshots.length > 0) {
@@ -387,6 +443,36 @@ export function HomeView() {
       active = false;
     };
   }, [currentHero?.id, currentHero?.kind]);
+
+  const handleSyncAllReal = async () => {
+    try {
+      const results = await syncAllPlatformMetrics();
+      const okList = results.filter((r) => r.ok);
+      const errList = results.filter((r) => !r.ok && !r.skipped);
+      if (okList.length > 0) {
+        notify(`已成功采集 ${okList.length} 个已授权平台的真实数据！`, 'success');
+        setChartMode('followers');
+      } else if (errList.length > 0) {
+        notify(errList[0].message, 'warning');
+      } else {
+        notify('当前尚未登录授权任何平台（0/8），请先前往「草稿箱」登录你需要接入的平台！', 'info');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '数据采集异常', 'error');
+    }
+  };
+
+  const handleSyncOneReal = async (platform: PlatformId) => {
+    try {
+      const res = await syncPlatformMetrics(platform);
+      notify(res.message, res.ok ? 'success' : res.skipped ? 'info' : 'warning');
+      if (res.ok && res.snapshot) {
+        setEditingStat({ ...res.snapshot });
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '采集失败', 'error');
+    }
+  };
 
   const handleQuickCreateMedia = async () => {
     const raw = quickInput.trim();
@@ -498,8 +584,9 @@ export function HomeView() {
         followersDelta7d: Number(editingStat.followersDelta7d) || 0,
         totalViews: Number(editingStat.totalViews) || 0,
         engagementRatePct: Number(editingStat.engagementRatePct) || 0,
+        dataSource: 'manual',
       });
-      notify(`已更新 ${PLATFORMS[editingStat.platform].name} 数据快照`, 'success');
+      notify(`已保存 ${PLATFORMS[editingStat.platform].name} 真实数据快照`, 'success');
       setEditingStat(null);
     } catch (err) {
       notify(err instanceof Error ? err.message : '保存失败', 'error');
@@ -523,11 +610,15 @@ export function HomeView() {
   const dailyMetrics = dashboard?.dailyMetrics ?? [];
   const insights = dashboard?.insights ?? [];
   const schedules = dashboard?.schedules ?? [];
+  const syncedPlatformsCount = dashboard?.syncedPlatformsCount ?? 0;
 
-  // Composition bar across platforms
+  const connectedCount = accounts.filter(
+    (a) => a.status === 'connected' || a.status === 'api_configured'
+  ).length;
+
   const composition = useMemo(() => {
     const sorted = [...platformSnapshots]
-      .filter((s) => s.followers > 0)
+      .filter((s) => s.dataSource && s.dataSource !== 'none' && s.followers > 0)
       .sort((a, b) => b.followers - a.followers);
     const total = Math.max(1, sorted.reduce((acc, s) => acc + s.followers, 0));
     return sorted.map((s) => ({
@@ -535,21 +626,16 @@ export function HomeView() {
       name: PLATFORMS[s.platform].shortName,
       color: getChartPlatformColor(s.platform),
       followers: s.followers,
-      pct: Math.max(3, Math.round((s.followers / total) * 100)),
+      pct: Math.max(4, Math.round((s.followers / total) * 100)),
     }));
   }, [platformSnapshots]);
 
-  const connectedCount = accounts.filter(
-    (a) => a.status === 'connected' || a.status === 'api_configured'
-  ).length;
-
-  // Ticker info
   const latestPush = pushRecords[0];
+  const latestSwarm = swarmMissions[0];
   const nextSchedule = schedules.find(
     (s) => s.status === 'planned' || s.status === 'awaiting_publish' || s.status === 'draft_synced'
   );
 
-  // Hero derived KPIs
   const heroArticleMetrics = useMemo(() => {
     if (!currentHero || currentHero.kind !== 'article') return null;
     const art = currentHero.data;
@@ -646,7 +732,6 @@ export function HomeView() {
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.48fr)_minmax(0,1.12fr)_minmax(0,0.88fr)]">
           {/* COL 1: HERO SPOTLIGHT CARD */}
           <section className="ew-panel relative flex flex-col overflow-hidden p-5 sm:flex-row sm:gap-5">
-            {/* Soft Ambient Backdrop */}
             <div
               className="pointer-events-none absolute -left-16 -top-16 h-64 w-64 rounded-full opacity-20 blur-3xl"
               style={{
@@ -698,7 +783,6 @@ export function HomeView() {
                     </div>
                   </div>
                 )}
-                {/* Subtle glass glare */}
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{
@@ -708,12 +792,10 @@ export function HomeView() {
                 />
               </div>
 
-              {/* Floating Pill A (Top-left) */}
               <div className="absolute left-1 top-6 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg">
                 {currentHero?.kind === 'novel' ? '连载中' : '最新稿件'}
               </div>
 
-              {/* Floating Pill B (Bottom-right) */}
               <div className="absolute bottom-6 right-1 inline-flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#1d1d1f] shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:bg-[#1e222e]/95 dark:text-white dark:ring-white/15">
                 <span className="h-2 w-2 rounded-full bg-[#30d158]" />
                 {currentHero?.kind === 'article' && heroArticleMetrics
@@ -726,10 +808,9 @@ export function HomeView() {
 
             {/* Right Spotlight Info */}
             <div className="relative z-10 flex min-w-0 flex-1 flex-col">
-              {/* Carousel Switcher Pills (Maitian .ctabs style) */}
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold tracking-wider text-[var(--accent)]">
-                  {currentHero?.kind === 'novel' ? '网文连载进度追踪' : '重点内容分发追踪'}
+                  {currentHero?.kind === 'novel' ? '网文连载真实进度' : '本地稿件分发追踪'}
                 </span>
                 <div className="flex flex-wrap items-center gap-1">
                   {heroSlides.map((s, idx) => {
@@ -760,10 +841,9 @@ export function HomeView() {
                 </div>
               </div>
 
-              {/* Title + Action */}
               <div className="flex items-start justify-between gap-2">
                 <h2 className="line-clamp-2 text-[20px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
-                  {currentHero?.data.title || '开始你的第一篇全平台爆款'}
+                  {currentHero?.data.title || '派出多子代理开始第一篇创作'}
                 </h2>
                 <button
                   onClick={() => {
@@ -774,7 +854,7 @@ export function HomeView() {
                       setActiveNovel(currentHero.data.id);
                       setNav('novel');
                     } else {
-                      setQuickOpen(true);
+                      setNav('agents');
                     }
                   }}
                   className="ew-btn-subtle inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
@@ -784,7 +864,6 @@ export function HomeView() {
                 </button>
               </div>
 
-              {/* Metadata Pill */}
               <div className="mt-1.5 inline-flex w-fit items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
                 {currentHero?.kind === 'article' ? (
                   <>
@@ -801,11 +880,10 @@ export function HomeView() {
                     </span>
                   </>
                 ) : (
-                  <span>点击下方“一句话速写”即可秒开 6 平台稿件或网文</span>
+                  <span>点击右侧按钮即可派出多个子代理并行写稿</span>
                 )}
               </div>
 
-              {/* Platform Status Chips Row */}
               {currentHero?.kind === 'article' && heroArticleMetrics && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {heroArticleMetrics.variants.slice(0, 6).map((v) => {
@@ -861,7 +939,6 @@ export function HomeView() {
                 </div>
               )}
 
-              {/* 3 Big Tabular KPI Numbers */}
               <div className="mt-auto grid grid-cols-3 gap-3 pt-4">
                 {currentHero?.kind === 'article' && heroArticleMetrics ? (
                   <>
@@ -872,7 +949,7 @@ export function HomeView() {
                           : formatCompactNum(heroArticleMetrics.totalWords)}
                       </div>
                       <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                        {heroArticleMetrics.views > 0 ? '全平台累计阅读' : '全平台改写总字数'}
+                        {heroArticleMetrics.views > 0 ? '已录累计阅读' : '全平台真实总字数'}
                       </div>
                     </div>
                     <div>
@@ -882,7 +959,7 @@ export function HomeView() {
                           : `${heroArticleMetrics.variants.length}`}
                       </div>
                       <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
-                        {heroArticleMetrics.interactions > 0 ? '赞评藏转合计' : '已生成平台版本'}
+                        {heroArticleMetrics.interactions > 0 ? '赞评藏转合计' : '已备平台版本'}
                       </div>
                     </div>
                     <div>
@@ -919,12 +996,11 @@ export function HomeView() {
                 ) : null}
               </div>
 
-              {/* Progress Comparison Bar + Quick Action */}
               <div className="mt-3">
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
                   <span>
                     {currentHero?.kind === 'article' && heroArticleMetrics
-                      ? `矩阵分发完成度 ${Math.round(
+                      ? `草稿分发进度 ${Math.round(
                           (heroArticleMetrics.syncedCount /
                             Math.max(1, heroArticleMetrics.variants.length)) *
                             100
@@ -933,13 +1009,22 @@ export function HomeView() {
                         ? `本卷字数推进 ${heroNovelMetrics.pct}%`
                         : '工作台就绪'}
                   </span>
-                  <button
-                    onClick={() => setQuickOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
-                  >
-                    <Zap className="h-3 w-3" />
-                    一句话秒写 6 平台 / 网文
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button
+                      onClick={() => setNav('agents')}
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--good)] hover:underline"
+                    >
+                      <Bot className="h-3.5 w-3.5" />
+                      派子代理并行写稿
+                    </button>
+                    <button
+                      onClick={() => setQuickOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      <Zap className="h-3 w-3" />
+                      一句话速写
+                    </button>
+                  </div>
                 </div>
                 <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                   <div
@@ -948,7 +1033,7 @@ export function HomeView() {
                       width: `${
                         currentHero?.kind === 'article' && heroArticleMetrics
                           ? Math.max(
-                              12,
+                              6,
                               Math.round(
                                 (heroArticleMetrics.syncedCount /
                                   Math.max(1, heroArticleMetrics.variants.length)) *
@@ -956,8 +1041,8 @@ export function HomeView() {
                               )
                             )
                           : heroNovelMetrics
-                            ? Math.max(12, heroNovelMetrics.pct)
-                            : 20
+                            ? Math.max(8, heroNovelMetrics.pct)
+                            : 10
                       }%`,
                     }}
                   />
@@ -966,23 +1051,18 @@ export function HomeView() {
             </div>
           </section>
 
-          {/* COL 2: GIANT METRIC + MULTI-PLATFORM STACKED BAR CHART */}
+          {/* COL 2: REAL METRIC + STACKED BAR CHART */}
           <section className="ew-panel flex flex-col p-5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[15px] font-semibold">
-                {chartMode === 'followers' ? '全平台粉丝与曝光趋势' : '全平台创作字数产出'}
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-[15px] font-semibold">
+                  {chartMode === 'followers' ? '已授权平台真实粉丝与曝光' : '本机真实创作字数产出'}
+                </h3>
+                <span className="rounded-full bg-[var(--good-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--good)]">
+                  100% 真实统计
+                </span>
+              </div>
               <div className="ew-nav-track">
-                <button
-                  onClick={() => setChartMode('followers')}
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
-                    chartMode === 'followers'
-                      ? 'bg-[var(--nav-active-bg)] font-semibold text-[var(--text-primary)] shadow-xs'
-                      : 'text-[var(--text-secondary)]'
-                  }`}
-                >
-                  粉丝曝光
-                </button>
                 <button
                   onClick={() => setChartMode('words')}
                   className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
@@ -993,10 +1073,19 @@ export function HomeView() {
                 >
                   创作字数
                 </button>
+                <button
+                  onClick={() => setChartMode('followers')}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                    chartMode === 'followers'
+                      ? 'bg-[var(--nav-active-bg)] font-semibold text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  粉丝曝光
+                </button>
               </div>
             </div>
 
-            {/* Giant Hero Number + 3 Growth Pills */}
             <div className="mt-2.5 flex flex-wrap items-end gap-3">
               <div className="text-[42px] font-semibold leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
                 {chartMode === 'followers'
@@ -1007,10 +1096,10 @@ export function HomeView() {
                 {chartMode === 'followers' ? (
                   <>
                     <span className="ew-gpill">
-                      今日<b>+{totals.followersToday}</b>
+                      已采平台<b>{syncedPlatformsCount}/8</b>
                     </span>
                     <span className="ew-gpill">
-                      近 7 天<b>+{totals.followers7d}</b>
+                      今日<b>+{totals.followersToday}</b>
                     </span>
                     <span className="ew-gpill">
                       曝光<b>{formatCompactNum(totals.totalViews)}</b>
@@ -1025,15 +1114,14 @@ export function HomeView() {
                       近 7 天<b>+{formatCompactNum(totals.words7d)}</b>
                     </span>
                     <span className="ew-gpill">
-                      近 30 天<b>+{formatCompactNum(totals.words30d)}</b>
+                      稿件<b>{overview?.articlesCount ?? 0}</b>
                     </span>
                   </>
                 )}
               </div>
             </div>
 
-            {/* Platform Share Composition Bar (Maitian .comp-bar) */}
-            {composition.length > 0 && (
+            {chartMode === 'followers' && composition.length > 0 && (
               <div className="mt-3">
                 <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                   {composition.map((c) => (
@@ -1048,10 +1136,7 @@ export function HomeView() {
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                   {composition.slice(0, 6).map((c) => (
                     <span key={c.platform} className="inline-flex items-center gap-1">
-                      <span
-                        className="h-2 w-2 rounded-[3px]"
-                        style={{ backgroundColor: c.color }}
-                      />
+                      <span className="h-2 w-2 rounded-[3px]" style={{ backgroundColor: c.color }} />
                       <span>{c.name}</span>
                       <b className="font-semibold text-[var(--text-primary)] ew-tabular">
                         {formatCompactNum(c.followers)}
@@ -1062,17 +1147,21 @@ export function HomeView() {
               </div>
             )}
 
-            {/* 14-Day Multi-Platform Stacked Vertical Bar Chart */}
-            <div className="mt-2 flex-1">
-              <StackedActivityChart dailyMetrics={dailyMetrics} mode={chartMode} />
+            <div className="mt-2 flex flex-1 flex-col">
+              <StackedActivityChart
+                dailyMetrics={dailyMetrics}
+                mode={chartMode}
+                onSyncReal={() => void handleSyncAllReal()}
+                onOpenAgents={() => setNav('agents')}
+              />
             </div>
           </section>
 
-          {/* COL 3: RULE-BASED AUTO INSIGHTS (Maitian "数据分析 · 按规则自动算") */}
+          {/* COL 3: HONEST RULE-BASED AUTO INSIGHTS */}
           <section className="ew-panel flex flex-col p-5">
             <div className="mb-3 flex items-baseline justify-between">
               <h3 className="text-[15px] font-semibold">数据分析</h3>
-              <span className="text-[11.5px] text-[var(--text-muted)]">按规则自动算</span>
+              <span className="text-[11.5px] text-[var(--text-muted)]">基于真实数据实时算</span>
             </div>
 
             <div className="flex flex-1 flex-col gap-2.5">
@@ -1102,40 +1191,50 @@ export function HomeView() {
 
             <div className="mt-3 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px]">
               <button
-                onClick={() => setNav('calendar')}
+                onClick={() => setNav('agents')}
                 className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
               >
-                <CalendarDays className="h-3.5 w-3.5" />
-                排期日历与单篇复盘
+                <Bot className="h-3.5 w-3.5" />
+                多子代理派单中心
               </button>
               <button
-                onClick={() => setNav('hub')}
+                onClick={() => setNav('calendar')}
                 className="inline-flex items-center gap-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                一键存草稿
+                排期日历
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </section>
         </div>
 
-        {/* ==================== ROW 2: 8-PLATFORM BRAND-GLOW SPARKLINE CARDS ==================== */}
+        {/* ==================== ROW 2: 8-PLATFORM REAL-DATA SPARKLINE CARDS ==================== */}
         <section>
-          <div className="mb-2 flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
-                8 大全平台矩阵监控
+                8 大平台真实数据矩阵
               </h3>
               <span className="text-[11px] text-[var(--text-muted)]">
-                点击任意卡片可录入真实粉丝/阅读快照，亦支持 CLI `ew metrics record` 自动写入
+                未登录平台绝不造假；登录后点击「采集真实数据」自动拉取后台粉丝与阅读量
               </span>
             </div>
-            <button
-              onClick={() => setNav('hub')}
-              className="text-xs font-medium text-[var(--accent)] hover:underline"
-            >
-              管理平台授权 ({connectedCount}/8) ›
-            </button>
+            <div className="flex items-center gap-2.5">
+              <button
+                disabled={syncingMetrics}
+                onClick={() => void handleSyncAllReal()}
+                className="ew-btn-primary inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-[11.5px] font-semibold"
+              >
+                <RefreshCw className={`h-3 w-3 ${syncingMetrics ? 'animate-spin' : ''}`} />
+                {syncingMetrics ? '正在采集真实数据...' : '采集已授权平台真实数据'}
+              </button>
+              <button
+                onClick={() => setNav('hub')}
+                className="text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                管理平台授权 ({connectedCount}/8) ›
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4 2xl:grid-cols-8">
@@ -1149,53 +1248,79 @@ export function HomeView() {
                   totalViews: 0,
                   engagementRatePct: 0,
                   updatedAt: '',
+                  dataSource: 'none' as const,
                 };
               const acc = accounts.find((a) => a.platform === meta.id);
               const connected = acc?.status === 'connected' || acc?.status === 'api_configured';
-              const spark = buildSparklinePoints(meta.id, dailyMetrics, snap);
+              const hasRealData = Boolean(snap.dataSource && snap.dataSource !== 'none');
+              const spark = buildRealSparklinePoints(meta.id, dailyMetrics, snap);
 
               return (
                 <button
                   key={meta.id}
                   onClick={() => setEditingStat({ ...snap })}
                   style={{ ['--plat-color' as string]: meta.accentColor }}
-                  className="ew-plat-card group flex flex-col p-3.5 text-left"
+                  className={`ew-plat-card group flex flex-col p-3.5 text-left ${
+                    !connected && !hasRealData ? 'opacity-85 hover:opacity-100' : ''
+                  }`}
                 >
-                  {/* Header: Logo + Name + Connection State */}
                   <div className="relative z-10 flex items-center gap-2">
                     <PlatformGlyph platform={meta.id} size={23} />
                     <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
                       {meta.shortName}
                     </span>
                     <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          connected ? 'bg-[#30d158]' : 'bg-[var(--text-muted)]/40'
-                        }`}
-                      />
+                      {hasRealData ? (
+                        <span className="rounded-full bg-[var(--good-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--good)]">
+                          {snap.dataSource === 'synced' ? '实采' : snap.dataSource === 'cli' ? 'CLI' : '手动'}
+                        </span>
+                      ) : connected ? (
+                        <span className="rounded-full bg-[var(--info-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--info)]">
+                          待采
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-muted)]">
+                          未连
+                        </span>
+                      )}
                       <Edit3 className="h-3 w-3 opacity-0 transition group-hover:opacity-80" />
                     </span>
                   </div>
 
-                  {/* Hero Metric */}
+                  {/* Hero Metric (honest — never fakes numbers!) */}
                   <div className="relative z-10 mt-2.5 text-[26px] font-semibold leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
-                    {formatCompactNum(snap.followers)}
+                    {hasRealData ? (
+                      formatCompactNum(snap.followers)
+                    ) : (
+                      <span className="text-[20px] font-medium text-[var(--text-muted)]">
+                        {connected ? '待采集' : '未授权'}
+                      </span>
+                    )}
                   </div>
 
-                  {/* Growth Pills */}
+                  {/* Growth Pills or Honest Action Hint */}
                   <div className="relative z-10 mt-1.5 flex flex-wrap gap-1">
-                    <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
-                      今
-                      <b className={snap.followersDeltaToday < 0 ? 'neg' : ''}>
-                        {snap.followersDeltaToday >= 0 ? `+${snap.followersDeltaToday}` : snap.followersDeltaToday}
-                      </b>
-                    </span>
-                    <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
-                      7天<b>+{snap.followersDelta7d}</b>
-                    </span>
+                    {hasRealData ? (
+                      <>
+                        <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
+                          今
+                          <b className={snap.followersDeltaToday < 0 ? 'neg' : ''}>
+                            {snap.followersDeltaToday >= 0
+                              ? `+${snap.followersDeltaToday}`
+                              : snap.followersDeltaToday}
+                          </b>
+                        </span>
+                        <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
+                          7天<b>+{snap.followersDelta7d}</b>
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[10.5px] text-[var(--text-muted)]">
+                        {connected ? '点击立即采集或录入' : '点击去授权或手动录入'}
+                      </span>
+                    )}
                   </div>
 
-                  {/* Brand-Color Area Sparkline */}
                   <div className="relative z-10 my-2">
                     <AreaSparkline
                       values={spark}
@@ -1204,18 +1329,19 @@ export function HomeView() {
                     />
                   </div>
 
-                  {/* 2-Column Footer */}
                   <div className="relative z-10 mt-auto grid grid-cols-2 gap-1 border-t border-[var(--border-subtle)] pt-2 text-[10.5px] text-[var(--text-muted)]">
                     <div className="min-w-0">
                       <span className="block truncate">累计曝光</span>
                       <b className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)] ew-tabular">
-                        {formatCompactNum(snap.totalViews)}
+                        {hasRealData ? formatCompactNum(snap.totalViews) : '—'}
                       </b>
                     </div>
                     <div className="min-w-0">
                       <span className="block truncate">互动率</span>
                       <b className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)] ew-tabular">
-                        {snap.engagementRatePct.toFixed(1)}%
+                        {hasRealData && snap.engagementRatePct > 0
+                          ? `${snap.engagementRatePct.toFixed(1)}%`
+                          : '—'}
                       </b>
                     </div>
                   </div>
@@ -1228,7 +1354,7 @@ export function HomeView() {
         {/* ==================== ROW 3: BOTTOM LIVE TICKER & ACTION STRIP ==================== */}
         <section className="ew-panel flex flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3 text-xs text-[var(--text-secondary)]">
           <div className="flex items-center gap-3">
-            <span className="font-semibold text-[var(--text-primary)]">创作与分发总览</span>
+            <span className="font-semibold text-[var(--text-primary)]">实时工作台</span>
             <span className="ew-tabular">
               稿件 <b className="text-sm font-semibold text-[var(--text-primary)]">{overview?.articlesCount ?? 0}</b>
             </span>
@@ -1242,14 +1368,26 @@ export function HomeView() {
               </b>
             </span>
             <span className="ew-tabular">
-              排期 <b className="text-sm font-semibold text-[var(--text-primary)]">{schedules.length}</b>
+              Agent 批次{' '}
+              <b className="text-sm font-semibold text-[var(--text-primary)]">{swarmMissions.length}</b>
             </span>
           </div>
 
           <div className="min-w-0 flex-1 truncate text-right text-[11.5px] text-[var(--text-muted)]">
-            {latestPush ? (
+            {latestSwarm ? (
               <span>
-                最近动态：{PLATFORMS[latestPush.platform]?.shortName} 《{latestPush.title}》 · {latestPush.message}
+                最近派单：{latestSwarm.topic.slice(0, 26)}（{latestSwarm.tasks.length} 个子代理 ·{' '}
+                {latestSwarm.status === 'running'
+                  ? '写作中'
+                  : latestSwarm.status === 'awaiting_publish'
+                    ? '草稿已就绪等你发布'
+                    : '已完成'}
+                ）
+              </span>
+            ) : latestPush ? (
+              <span>
+                最近同步：{PLATFORMS[latestPush.platform]?.shortName} 《{latestPush.title}》 ·{' '}
+                {latestPush.message}
               </span>
             ) : nextSchedule ? (
               <span>
@@ -1257,17 +1395,17 @@ export function HomeView() {
                 {SCHEDULE_STATUS_META[nextSchedule.status]?.label})
               </span>
             ) : (
-              <span>所有本地草稿均已实时归档，支持 Agent CLI 一键调用</span>
+              <span>支持派出多个 PicoClaw / Claude / 内置 AI 子代理并行写稿，写完直接点发布</span>
             )}
           </div>
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setQuickOpen((v) => !v)}
-              className="ew-btn-subtle inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
+              onClick={() => setNav('agents')}
+              className="ew-btn-primary inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
             >
-              <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
-              速写
+              <Bot className="h-3.5 w-3.5" />
+              派子代理写稿
             </button>
             <button
               disabled={sendingFeishu}
@@ -1294,23 +1432,20 @@ export function HomeView() {
         </section>
       </div>
 
-      {/* Platform Metric Snapshot Editor Modal */}
+      {/* Platform Real-Data Sync & Manual Snapshot Modal */}
       {editingStat && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
           onClick={() => setEditingStat(null)}
         >
-          <div
-            className="ew-panel w-full max-w-md p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="ew-panel w-full max-w-md p-6" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <PlatformGlyph platform={editingStat.platform} size={28} />
                 <div>
-                  <h3 className="text-sm font-bold">{PLATFORMS[editingStat.platform].name} 数据快照</h3>
+                  <h3 className="text-sm font-bold">{PLATFORMS[editingStat.platform].name} 真实数据</h3>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    录入真实运营数据，大屏与自动洞察将即时重算
+                    支持一键自动采集已登录后台数据，或手动校对录入
                   </p>
                 </div>
               </div>
@@ -1321,6 +1456,49 @@ export function HomeView() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {/* One-Click Real Scrape Banner inside Modal */}
+            <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-xs">
+              <span className="text-[var(--text-secondary)]">
+                {accounts.some(
+                  (a) =>
+                    a.platform === editingStat.platform &&
+                    (a.status === 'connected' || a.status === 'api_configured')
+                )
+                  ? '✓ 该平台已授权登录，可直接后台采集'
+                  : '该平台尚未登录授权'}
+              </span>
+              {accounts.some(
+                (a) =>
+                  a.platform === editingStat.platform &&
+                  (a.status === 'connected' || a.status === 'api_configured')
+              ) ? (
+                <button
+                  disabled={syncingMetrics}
+                  onClick={() => void handleSyncOneReal(editingStat.platform)}
+                  className="ew-btn-primary inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold"
+                >
+                  <RefreshCw className={`h-3 w-3 ${syncingMetrics ? 'animate-spin' : ''}`} />
+                  立即采集
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    setEditingStat(null);
+                    setNav('hub');
+                  }}
+                  className="ew-btn-primary shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold"
+                >
+                  去登录授权
+                </button>
+              )}
+            </div>
+
+            {editingStat.lastSyncError && (
+              <div className="mt-2.5 rounded-xl bg-[var(--warn-bg)] px-3 py-2 text-[11px] text-[var(--warn)]">
+                上次采集提示：{editingStat.lastSyncError}
+              </div>
+            )}
 
             <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
               <div>
@@ -1390,7 +1568,7 @@ export function HomeView() {
                 className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
               >
                 <Send className="h-3.5 w-3.5" />
-                去管理平台草稿授权
+                管理平台授权
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -1404,7 +1582,7 @@ export function HomeView() {
                   onClick={() => void handleSaveStatModal()}
                   className="ew-btn-primary rounded-full px-4 py-1.5 text-xs font-semibold"
                 >
-                  {savingStat ? '保存中...' : '保存快照'}
+                  {savingStat ? '保存中...' : '保存手动校对'}
                 </button>
               </div>
             </div>

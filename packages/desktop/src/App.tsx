@@ -12,6 +12,7 @@ import logoImg from './assets/logo.png';
 import { AboutDialog } from './components/AboutDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { useAppStore, type NavSection } from './store/useAppStore';
+import { AgentSwarmView } from './views/AgentSwarmView';
 import { CalendarReviewView } from './views/CalendarReviewView';
 import { DistributionHubView } from './views/DistributionHubView';
 import { HomeView } from './views/HomeView';
@@ -22,6 +23,7 @@ import { SettingsView } from './views/SettingsView';
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
   { id: 'home', label: '大屏' },
+  { id: 'agents', label: 'Agent 派单' },
   { id: 'calendar', label: '日历与复盘' },
   { id: 'media', label: '自媒体' },
   { id: 'novel', label: '小说' },
@@ -54,6 +56,7 @@ export function App() {
   const settings = useAppStore((s) => s.settings);
   const accounts = useAppStore((s) => s.accounts);
   const bridgeInfo = useAppStore((s) => s.bridgeInfo);
+  const swarmMissions = useAppStore((s) => s.swarmMissions);
   const theme = settings?.theme || 'light';
   const toasts = useAppStore((s) => s.toasts);
 
@@ -65,9 +68,12 @@ export function App() {
   const dismissToast = useAppStore((s) => s.dismissToast);
   const setRunnerState = useAppStore((s) => s.setRunnerState);
   const setDraftProgress = useAppStore((s) => s.setDraftProgress);
+  const setMetricsSyncProgress = useAppStore((s) => s.setMetricsSyncProgress);
+  const upsertSwarmMission = useAppStore((s) => s.upsertSwarmMission);
   const setAccounts = useAppStore((s) => s.setAccounts);
   const refreshAll = useAppStore((s) => s.refreshAll);
   const draftProgress = useAppStore((s) => s.draftProgress);
+  const metricsSyncProgress = useAppStore((s) => s.metricsSyncProgress);
   const [aboutOpen, setAboutOpen] = useState(false);
 
   const clock = useLiveClock();
@@ -82,6 +88,7 @@ export function App() {
   const connectedCount = accounts.filter(
     (a) => a.status === 'connected' || a.status === 'api_configured'
   ).length;
+  const runningSwarmCount = swarmMissions.filter((m) => m.status === 'running').length;
 
   useEffect(() => {
     void bootstrap();
@@ -89,6 +96,12 @@ export function App() {
     const unsubAccounts = window.easywrite.onAccountsUpdated((acc) => setAccounts(acc));
     const unsubWorkspace = window.easywrite.onWorkspaceChanged(() => {
       void refreshAll();
+    });
+    const unsubMetrics = window.easywrite.onMetricsSyncProgress((ev) => {
+      setMetricsSyncProgress(ev);
+    });
+    const unsubSwarm = window.easywrite.onSwarmMissionUpdated((mission) => {
+      upsertSwarmMission(mission);
     });
     let progressTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubProgress = window.easywrite.onDraftProgress((ev) => {
@@ -100,6 +113,8 @@ export function App() {
       unsubRunner();
       unsubAccounts();
       unsubWorkspace();
+      unsubMetrics();
+      unsubSwarm();
       unsubProgress();
       if (progressTimer) clearTimeout(progressTimer);
     };
@@ -128,7 +143,7 @@ export function App() {
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Ambient Twin Radial Light Wash (Maitian v7 aesthetic) */}
+      {/* Ambient Twin Radial Light Wash */}
       <div className="ew-bgfx" />
 
       {/* Apple / Maitian-Style Floating Top Bar */}
@@ -150,13 +165,13 @@ export function App() {
                 <span className="text-[18px] font-bold tracking-tight text-[var(--text-primary)]">
                   Easy<span className="text-[var(--accent)]">Write</span>
                 </span>
-                <span className="hidden text-[11px] tracking-widest text-[var(--text-muted)] xl:inline">
+                <span className="hidden text-[11px] tracking-widest text-[var(--text-muted)] 2xl:inline">
                   创作与分发中控
                 </span>
               </div>
             </button>
 
-            {/* Segmented Pill Navigation (hidden in Kiosk wall-display mode) */}
+            {/* Segmented Pill Navigation */}
             {!kioskMode && (
               <nav className="ew-nav-track ml-1 overflow-x-auto" aria-label="主导航">
                 {NAV_ITEMS.map((item) => (
@@ -165,7 +180,10 @@ export function App() {
                     onClick={() => setNav(item.id)}
                     className={`ew-nav-pill ${activeNav === item.id ? 'active' : ''}`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {item.id === 'agents' && runningSwarmCount > 0 && (
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-[#30d158]" />
+                    )}
                   </button>
                 ))}
               </nav>
@@ -173,7 +191,7 @@ export function App() {
 
             {/* Right Status Lights + Digital Clock + Utility Controls */}
             <div className="ml-auto flex items-center gap-2">
-              <div className="hidden items-center gap-1.5 lg:flex">
+              <div className="hidden items-center gap-1.5 xl:flex">
                 <button
                   onClick={() => setNav('hub')}
                   className={`ew-light ${bridgeInfo?.running ? 'ok' : 'warn'}`}
@@ -261,6 +279,7 @@ export function App() {
       {/* Main Content Switcher */}
       <main className="relative z-10 min-h-0 flex-1 overflow-hidden">
         {activeNav === 'home' && <HomeView />}
+        {activeNav === 'agents' && <AgentSwarmView />}
         {activeNav === 'calendar' && <CalendarReviewView />}
         {activeNav === 'novel' && <NovelStudioView />}
         {activeNav === 'media' && <MediaStudioView />}
@@ -273,11 +292,13 @@ export function App() {
       <CommandPalette />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Live Draft Sync Progress Indicator */}
-      {draftProgress && (
+      {/* Live Draft / Metrics Sync Progress Indicator */}
+      {(draftProgress || metricsSyncProgress) && (
         <div className="fixed bottom-5 left-6 z-40 flex items-center gap-2.5 rounded-full border border-[var(--accent)]/30 bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-xl backdrop-blur-md">
           <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent)]" />
-          <span className="text-[var(--text-primary)]">{draftProgress.message}</span>
+          <span className="text-[var(--text-primary)]">
+            {metricsSyncProgress?.message || draftProgress?.message}
+          </span>
         </div>
       )}
 

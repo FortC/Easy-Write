@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import type {
+  AgentEngineStatus,
+  AgentWorkerProfile,
   AppSettings,
   ContentScheduleItem,
   DashboardBundle,
@@ -8,14 +10,29 @@ import type {
   NovelProject,
   PlatformAccountState,
   PlatformId,
+  PlatformMetricsSyncResult,
   PlatformSnapshotMetric,
   ProjectSnapshot,
+  SwarmMission,
   VariantPerformanceMetrics,
   WorkspaceOverview,
 } from '@easywrite/core/shared';
-import type { DraftProgressDto, RunnerStateDto } from '../../electron/preload';
+import type {
+  DispatchSwarmDto,
+  DraftProgressDto,
+  MetricsSyncProgressDto,
+  RunnerStateDto,
+} from '../../electron/preload';
 
-export type NavSection = 'home' | 'calendar' | 'media' | 'novel' | 'studio' | 'hub' | 'settings';
+export type NavSection =
+  | 'home'
+  | 'agents'
+  | 'calendar'
+  | 'media'
+  | 'novel'
+  | 'studio'
+  | 'hub'
+  | 'settings';
 
 export interface ToastMessage {
   id: string;
@@ -39,8 +56,13 @@ interface AppState {
   accounts: PlatformAccountState[];
   pushRecords: DraftPushRecord[];
   schedules: ContentScheduleItem[];
+  agentEngines: AgentEngineStatus[];
+  agentProfiles: AgentWorkerProfile[];
+  swarmMissions: SwarmMission[];
   runnerState: RunnerStateDto;
   draftProgress: DraftProgressDto | null;
+  metricsSyncProgress: MetricsSyncProgressDto | null;
+  syncingMetrics: boolean;
   bridgeInfo: { running: boolean; port: number; cliPath: string } | null;
 
   activeNovelId: string | null;
@@ -63,6 +85,7 @@ interface AppState {
   bootstrap: () => Promise<void>;
   refreshAll: () => Promise<void>;
   refreshDashboard: () => Promise<void>;
+  refreshSwarm: () => Promise<void>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   toggleTheme: () => Promise<void>;
   saveNovel: (novel: NovelProject) => Promise<NovelProject>;
@@ -75,14 +98,24 @@ interface AppState {
     platform: PlatformId,
     patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>>
   ) => Promise<void>;
+  syncAllPlatformMetrics: () => Promise<PlatformMetricsSyncResult[]>;
+  syncPlatformMetrics: (platform: PlatformId) => Promise<PlatformMetricsSyncResult>;
+  resetPlatformStats: () => Promise<void>;
   updateVariantMetrics: (
     articleId: string,
     platform: PlatformId,
     metrics: VariantPerformanceMetrics,
     status?: 'draft' | 'ready' | 'synced' | 'published'
   ) => Promise<void>;
+  saveAgentProfile: (profile: AgentWorkerProfile) => Promise<AgentWorkerProfile>;
+  deleteAgentProfile: (id: string) => Promise<void>;
+  dispatchSwarmMission: (input: DispatchSwarmDto) => Promise<SwarmMission>;
+  cancelSwarmMission: (missionId: string) => Promise<void>;
+  deleteSwarmMission: (id: string) => Promise<void>;
+  upsertSwarmMission: (mission: SwarmMission) => void;
   setRunnerState: (state: RunnerStateDto) => void;
   setDraftProgress: (ev: DraftProgressDto | null) => void;
+  setMetricsSyncProgress: (ev: MetricsSyncProgressDto | null) => void;
   setAccounts: (accounts: PlatformAccountState[]) => void;
 }
 
@@ -112,8 +145,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   accounts: [],
   pushRecords: [],
   schedules: [],
+  agentEngines: [],
+  agentProfiles: [],
+  swarmMissions: [],
   runnerState: DEFAULT_RUNNER,
   draftProgress: null,
+  metricsSyncProgress: null,
+  syncingMetrics: false,
   bridgeInfo: null,
 
   activeNovelId: null,
@@ -139,7 +177,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, type, text }] }));
     setTimeout(() => {
       get().dismissToast(id);
-    }, 4200);
+    }, 4600);
   },
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
@@ -171,6 +209,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       projects,
       accounts,
       pushRecords,
+      agentEngines,
+      agentProfiles,
+      swarmMissions,
       runnerState,
       bridgeInfo,
     ] = await Promise.all([
@@ -182,6 +223,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       window.easywrite.listProjects(),
       window.easywrite.listAccounts(),
       window.easywrite.listPushRecords(),
+      window.easywrite.detectAgentEngines(),
+      window.easywrite.listAgentProfiles(),
+      window.easywrite.listSwarmMissions(),
       window.easywrite.runnerGetState(),
       window.easywrite.getBridgeInfo(),
     ]);
@@ -196,6 +240,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       projects,
       accounts,
       pushRecords,
+      agentEngines,
+      agentProfiles,
+      swarmMissions,
       runnerState,
       bridgeInfo,
     });
@@ -204,6 +251,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshDashboard: async () => {
     const dashboard = await window.easywrite.getDashboardBundle();
     set({ dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
+  },
+
+  refreshSwarm: async () => {
+    const [agentEngines, agentProfiles, swarmMissions] = await Promise.all([
+      window.easywrite.detectAgentEngines(),
+      window.easywrite.listAgentProfiles(),
+      window.easywrite.listSwarmMissions(),
+    ]);
+    set({ agentEngines, agentProfiles, swarmMissions });
   },
 
   saveSettings: async (patch) => {
@@ -292,6 +348,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshDashboard();
   },
 
+  syncAllPlatformMetrics: async () => {
+    set({ syncingMetrics: true });
+    try {
+      const results = await window.easywrite.syncAllPlatformMetrics();
+      const [accounts, dashboard] = await Promise.all([
+        window.easywrite.listAccounts(),
+        window.easywrite.getDashboardBundle(),
+      ]);
+      set({ accounts, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
+      return results;
+    } finally {
+      set({ syncingMetrics: false, metricsSyncProgress: null });
+    }
+  },
+
+  syncPlatformMetrics: async (platform) => {
+    set({ syncingMetrics: true });
+    try {
+      const res = await window.easywrite.syncPlatformMetrics(platform);
+      await get().refreshDashboard();
+      return res;
+    } finally {
+      set({ syncingMetrics: false, metricsSyncProgress: null });
+    }
+  },
+
+  resetPlatformStats: async () => {
+    await window.easywrite.resetPlatformStats();
+    await get().refreshDashboard();
+  },
+
   updateVariantMetrics: async (articleId, platform, metrics, status) => {
     await window.easywrite.updateVariantMetrics({ articleId, platform, metrics, status });
     const [articles, dashboard] = await Promise.all([
@@ -301,7 +388,43 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ articles, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
   },
 
+  saveAgentProfile: async (profile) => {
+    const saved = await window.easywrite.saveAgentProfile(profile);
+    const agentProfiles = await window.easywrite.listAgentProfiles();
+    set({ agentProfiles });
+    return saved;
+  },
+
+  deleteAgentProfile: async (id) => {
+    await window.easywrite.deleteAgentProfile(id);
+    const agentProfiles = await window.easywrite.listAgentProfiles();
+    set({ agentProfiles });
+  },
+
+  dispatchSwarmMission: async (input) => {
+    const mission = await window.easywrite.dispatchSwarmMission(input);
+    get().upsertSwarmMission(mission);
+    return mission;
+  },
+
+  cancelSwarmMission: async (missionId) => {
+    const updated = await window.easywrite.cancelSwarmMission(missionId);
+    if (updated) get().upsertSwarmMission(updated);
+  },
+
+  deleteSwarmMission: async (id) => {
+    await window.easywrite.deleteSwarmMission(id);
+    const swarmMissions = await window.easywrite.listSwarmMissions();
+    set({ swarmMissions });
+  },
+
+  upsertSwarmMission: (mission) =>
+    set((s) => ({
+      swarmMissions: [mission, ...s.swarmMissions.filter((m) => m.id !== mission.id)].slice(0, 50),
+    })),
+
   setRunnerState: (runnerState) => set({ runnerState }),
   setDraftProgress: (draftProgress) => set({ draftProgress }),
+  setMetricsSyncProgress: (metricsSyncProgress) => set({ metricsSyncProgress }),
   setAccounts: (accounts) => set({ accounts }),
 }));

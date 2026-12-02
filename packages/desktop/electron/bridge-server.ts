@@ -1,7 +1,9 @@
 import http from 'node:http';
 import path from 'node:path';
 import type { CaptureRouteSpec, PlatformId, WorkspaceStorage, XhsSlide } from '@easywrite/core';
+import type { AgentSwarmRunner, DispatchSwarmInput } from './agent-swarm-runner';
 import type { PlatformConnectorManager } from './platform-connector';
+import type { PlatformMetricsCollector } from './platform-metrics-collector';
 import type { ProjectSandboxRunner } from './project-runner';
 import { captureProjectRoutes, renderXhsSlidesToPng } from './screenshot-studio';
 
@@ -34,7 +36,9 @@ export class LocalAgentBridgeServer {
   constructor(
     private storage: WorkspaceStorage,
     private runner: ProjectSandboxRunner,
-    private connector: PlatformConnectorManager
+    private connector: PlatformConnectorManager,
+    private metricsCollector?: PlatformMetricsCollector,
+    private swarmRunner?: AgentSwarmRunner
   ) {}
 
   public async start(port?: number): Promise<{ running: boolean; port: number }> {
@@ -51,7 +55,7 @@ export class LocalAgentBridgeServer {
           return sendJson(res, 200, {
             ok: true,
             service: 'easywrite-desktop-bridge',
-            version: '1.3.0',
+            version: '1.4.0',
             workspaceDir: this.storage.workspaceDir,
             port: this.port,
           });
@@ -118,6 +122,54 @@ export class LocalAgentBridgeServer {
           const outDir = path.join(this.storage.getExportsDir(), bucket);
           const files = await renderXhsSlidesToPng(slides, outDir);
           return sendJson(res, 200, { ok: true, data: { outputDir: outDir, files } });
+        }
+
+        if (method === 'POST' && pathname === '/api/metrics/sync') {
+          if (!this.metricsCollector) {
+            return sendJson(res, 503, { ok: false, error: 'Metrics collector unavailable' });
+          }
+          const body = await readJsonBody(req);
+          const data = body.platform
+            ? [await this.metricsCollector.syncSinglePlatform(body.platform as PlatformId)]
+            : await this.metricsCollector.syncAllConnectedPlatforms();
+          return sendJson(res, 200, { ok: true, data });
+        }
+
+        if (method === 'GET' && pathname === '/api/swarm/engines') {
+          const data = this.swarmRunner ? this.swarmRunner.detectEngines() : [];
+          return sendJson(res, 200, { ok: true, data });
+        }
+
+        if (method === 'GET' && pathname === '/api/swarm/missions') {
+          return sendJson(res, 200, { ok: true, data: this.storage.listSwarmMissions() });
+        }
+
+        if (method === 'POST' && pathname === '/api/swarm/dispatch') {
+          if (!this.swarmRunner) {
+            return sendJson(res, 503, { ok: false, error: 'Agent Swarm runner unavailable' });
+          }
+          const body = await readJsonBody(req);
+          const mission = await this.swarmRunner.dispatchMission({
+            topic: String(body.topic || ''),
+            platforms: Array.isArray(body.platforms)
+              ? (body.platforms as PlatformId[])
+              : ['csdn', 'zhihu', 'wechat'],
+            projectSnapshotId: body.projectSnapshotId ? String(body.projectSnapshotId) : undefined,
+            dispatchMode: (body.dispatchMode as DispatchSwarmInput['dispatchMode']) || 'auto',
+            preferredEngine: body.preferredEngine as DispatchSwarmInput['preferredEngine'],
+            workerProfileId: body.workerProfileId ? String(body.workerProfileId) : undefined,
+            autoPushDraft: body.autoPushDraft !== false,
+            notifyFeishu: Boolean(body.notifyFeishu),
+            fallbackToBuiltinAi: Boolean(body.fallbackToBuiltinAi),
+            maxConcurrency: body.maxConcurrency ? Number(body.maxConcurrency) : 3,
+          });
+          return sendJson(res, 200, { ok: true, data: mission });
+        }
+
+        if (method === 'POST' && pathname === '/api/swarm/cancel') {
+          const body = await readJsonBody(req);
+          const data = this.swarmRunner ? this.swarmRunner.cancelMission(String(body.missionId || '')) : null;
+          return sendJson(res, 200, { ok: true, data });
         }
 
         if (method === 'POST' && pathname === '/api/draft/push') {

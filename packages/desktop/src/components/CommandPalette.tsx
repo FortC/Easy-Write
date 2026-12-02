@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  Bot,
   CalendarDays,
   Camera,
   FolderGit2,
   Home,
   Maximize2,
   Moon,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -21,6 +23,8 @@ export function CommandPalette() {
   const setNav = useAppStore((s) => s.setNav);
   const kioskMode = useAppStore((s) => s.kioskMode);
   const setKioskMode = useAppStore((s) => s.setKioskMode);
+  const syncAllPlatformMetrics = useAppStore((s) => s.syncAllPlatformMetrics);
+  const notify = useAppStore((s) => s.notify);
   const novels = useAppStore((s) => s.novels);
   const articles = useAppStore((s) => s.articles);
   const setActiveNovel = useAppStore((s) => s.setActiveNovel);
@@ -46,12 +50,31 @@ export function CommandPalette() {
   const items = useMemo(() => {
     const base = [
       { id: 'nav-home', label: '前往 数据大屏中控台', group: '导航', icon: Home, run: () => setNav('home') },
+      { id: 'nav-agents', label: '前往 多子代理 Agent 派单中心（PicoClaw / Claude / 并发 AI）', group: '导航', icon: Bot, run: () => setNav('agents') },
       { id: 'nav-calendar', label: '前往 发布日历与单篇复盘', group: '导航', icon: CalendarDays, run: () => setNav('calendar') },
       { id: 'nav-media', label: '前往 自媒体矩阵工坊（CSDN / 知乎 / 公众号 / 小红书 / 抖音）', group: '导航', icon: Sparkles, run: () => setNav('media') },
       { id: 'nav-novel', label: '前往 网文小说工坊（番茄 / 起点）', group: '导航', icon: BookOpen, run: () => setNav('novel') },
       { id: 'nav-studio', label: '前往 项目运行 & 仿真截图室', group: '导航', icon: Camera, run: () => setNav('studio') },
       { id: 'nav-hub', label: '前往 平台草稿箱 & Agent CLI 控制台', group: '导航', icon: Send, run: () => setNav('hub') },
       { id: 'nav-settings', label: '前往 AI 模型与系统设置', group: '导航', icon: Settings, run: () => setNav('settings') },
+      {
+        id: 'sync-real-metrics',
+        label: '一键采集已授权平台真实粉丝与阅读数据',
+        group: '数据',
+        icon: RefreshCw,
+        run: () => {
+          setNav('home');
+          void syncAllPlatformMetrics().then((res) => {
+            const okCount = res.filter((r) => r.ok).length;
+            notify(
+              okCount > 0
+                ? `已完成 ${okCount} 个已授权平台的真实数据采集`
+                : '未发现已登录平台或暂无可采指标，请先在草稿箱登录授权',
+              okCount > 0 ? 'success' : 'info'
+            );
+          });
+        },
+      },
       {
         id: 'toggle-kiosk',
         label: kioskMode ? '退出大屏全屏展示模式' : '进入大屏全屏展示模式（Kiosk）',
@@ -97,7 +120,20 @@ export function CommandPalette() {
     if (!query.trim()) return all;
     const q = query.toLowerCase();
     return all.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
-  }, [novels, articles, query, theme, kioskMode, setNav, setKioskMode, setActiveNovel, setActiveArticle, toggleTheme]);
+  }, [
+    novels,
+    articles,
+    query,
+    theme,
+    kioskMode,
+    setNav,
+    setKioskMode,
+    setActiveNovel,
+    setActiveArticle,
+    toggleTheme,
+    syncAllPlatformMetrics,
+    notify,
+  ]);
 
   if (!open) return null;
 

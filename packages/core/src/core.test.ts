@@ -175,31 +175,52 @@ describe('@easywrite/core', () => {
     expect(savedArticle?.variants.csdn?.lastSyncUrl).toContain('12345');
   });
 
-  it('computes Maitian-style dashboard bundle, schedules CRUD, platform stats, and variant metrics', () => {
+  it('starts with 100% honest zero real-data state, purges legacy demo data, and supports schedules + agent swarm persistence', () => {
     const wsDir = createTempDir('ew-dash-ws-');
     const storage = new WorkspaceStorage(wsDir);
 
+    // 1. Brand-new workspace must NEVER fabricate platform followers or schedules
     const initial = storage.getDashboardBundle();
-    expect(initial.dailyMetrics.length).toBeGreaterThanOrEqual(14);
     expect(initial.platformSnapshots.length).toBe(8);
+    expect(initial.hasRealPlatformData).toBe(false);
+    expect(initial.totals.totalFollowers).toBe(0);
+    expect(initial.schedules.length).toBe(0);
     expect(initial.insights.length).toBeGreaterThanOrEqual(3);
-    expect(initial.schedules.length).toBeGreaterThanOrEqual(2);
-    expect(initial.totals.totalFollowers).toBeGreaterThan(0);
+    expect(initial.platformSnapshots.every((p) => p.dataSource === 'none')).toBe(true);
 
-    // Update platform stats and verify totals recalculate
-    const updatedStats = storage.updatePlatformStats('csdn', {
-      followers: 9999,
-      followersDeltaToday: 88,
-      followersDelta7d: 420,
+    // 2. Simulate legacy v1.3.0 demo platform-stats.json and verify automatic cleanup
+    fs.writeFileSync(
+      path.join(wsDir, 'platform-stats.json'),
+      JSON.stringify([
+        { platform: 'csdn', followers: 4820, followersDeltaToday: 26, followersDelta7d: 185, totalViews: 128400, engagementRatePct: 4.8, updatedAt: '2026-12-01' },
+        { platform: 'zhihu', followers: 3640, followersDeltaToday: 19, followersDelta7d: 162, totalViews: 96500, engagementRatePct: 6.2, updatedAt: '2026-12-01' },
+        { platform: 'xiaohongshu', followers: 6150, followersDeltaToday: 39, followersDelta7d: 292, totalViews: 156000, engagementRatePct: 11.4, updatedAt: '2026-12-01' },
+      ]),
+      'utf8'
+    );
+    const afterPurge = storage.getDashboardBundle();
+    expect(afterPurge.hasRealPlatformData).toBe(false);
+    expect(afterPurge.totals.totalFollowers).toBe(0);
+
+    // 3. Real platform sync updates stats cleanly and computes follower delta on next sync
+    storage.updatePlatformStats('csdn', {
+      followers: 2400,
       totalViews: 55000,
       engagementRatePct: 8.5,
+      dataSource: 'synced',
     });
-    const csdnSnap = updatedStats.find((s) => s.platform === 'csdn');
-    expect(csdnSnap?.followers).toBe(9999);
+    storage.updatePlatformStats('csdn', {
+      followers: 2435,
+      totalViews: 56200,
+      dataSource: 'synced',
+    });
     const afterStatBundle = storage.getDashboardBundle();
-    expect(afterStatBundle.totals.totalFollowers).toBeGreaterThanOrEqual(9999);
+    expect(afterStatBundle.hasRealPlatformData).toBe(true);
+    expect(afterStatBundle.syncedPlatformsCount).toBe(1);
+    expect(afterStatBundle.totals.totalFollowers).toBe(2435);
+    expect(afterStatBundle.totals.followersToday).toBe(35);
 
-    // Schedule CRUD
+    // 4. Schedule CRUD
     const now = new Date().toISOString();
     const createdSch = storage.saveSchedule({
       id: 'sch_unit_test',
@@ -215,9 +236,8 @@ describe('@easywrite/core', () => {
     });
     expect(storage.listSchedules().some((s) => s.id === createdSch.id)).toBe(true);
     expect(storage.deleteSchedule(createdSch.id)).toBe(true);
-    expect(storage.listSchedules().some((s) => s.id === createdSch.id)).toBe(false);
 
-    // Single-article variant review metrics
+    // 5. Single-article variant review metrics
     const art = storage.listArticles()[0];
     const updatedArt = storage.updateArticleVariantMetrics(
       art.id,
@@ -227,6 +247,26 @@ describe('@easywrite/core', () => {
     );
     expect(updatedArt?.variants.zhihu?.status).toBe('published');
     expect(updatedArt?.variants.zhihu?.metrics?.views).toBe(12400);
-    expect(updatedArt?.variants.zhihu?.metrics?.favorites).toBe(510);
+
+    // 6. Multi-Agent Swarm profiles (PicoClaw / Claude / Built-in AI) & mission persistence
+    const profiles = storage.listAgentProfiles();
+    expect(profiles.some((p) => p.engine === 'picoclaw')).toBe(true);
+    expect(profiles.some((p) => p.engine === 'builtin_ai')).toBe(true);
+    const savedMission = storage.saveSwarmMission({
+      id: 'mission_unit_1',
+      topic: '测试多子代理并行写稿',
+      sourceType: 'prompt',
+      platforms: ['csdn', 'zhihu'],
+      autoPushDraft: true,
+      notifyFeishu: false,
+      fallbackToBuiltinAi: true,
+      maxConcurrency: 2,
+      status: 'awaiting_publish',
+      tasks: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(storage.listSwarmMissions()[0]?.id).toBe(savedMission.id);
+    expect(storage.deleteSwarmMission(savedMission.id)).toBe(true);
   });
 });

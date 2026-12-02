@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
+### Added
+- **多子代理 Agent 派单中心（Agent Swarm）**：新增独立「Agent 派单」工坊，原生支持派出多个 **PicoClaw**（`picoclaw agent -m`）、**OpenClaw**、**Claude Code**（`claude -p`）、**Codex CLI**、**Gemini CLI**、自定义 CLI 或 **EasyWrite 内置并发 AI 子代理** 1–6 路并行撰写各平台稿件；支持本机 CLI 自动探测与绝对路径配置、实时终端输出流日志、写完自动归档并自动推送已授权平台官方草稿箱（含 CSDN/知乎自动传图床），完稿后高亮「草稿已就绪 · 等你点发布」一键直达发布，并可选推送飞书提醒卡片。
+- **已授权平台真实后台数据采集引擎**：复用 `persist:easywrite-*` 独立持久化浏览器登录会话与微信公众号官方 API，大屏新增「采集已授权平台真实数据」一键抓取已登录平台的真实粉丝数、累计曝光/阅读、获赞与互动率（自动跳过未登录平台，遇验证立即停止不绕过）。
+- **CLI 数据采集与多子代理派单命令**：新增 `ew metrics sync`、`ew swarm profiles`、`ew swarm dispatch`、`ew swarm missions` 命令及本地 Bridge API，同步更新 `capabilities --json` 能力清单。
+
+### Changed
+- **彻底清除默认假数据（100% 真实统计）**：移除工作区初始化时的模拟演示数字并自动清理旧版遗留未改动的占位数据；未授权平台在大屏显式标注「未授权」和平直虚线基线，已授权待拉取平台标注「待采集」，所有大屏指标与洞察均 100% 基于本机真实字数与真实平台快照计算。
+
 ## [1.3.0] - 2026-12-02
 
 ### Added

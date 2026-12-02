@@ -12,6 +12,7 @@ import {
   summarizeNovelChapter,
   testAIConnection,
   WorkspaceStorage,
+  type AgentWorkerProfile,
   type AppSettings,
   type ArticleScreenshot,
   type CaptureRouteSpec,
@@ -24,8 +25,10 @@ import {
   type VariantPerformanceMetrics,
   type XhsSlide,
 } from '@easywrite/core';
+import { AgentSwarmRunner, type DispatchSwarmInput } from './agent-swarm-runner';
 import { LocalAgentBridgeServer } from './bridge-server';
 import { PlatformConnectorManager } from './platform-connector';
+import { PlatformMetricsCollector } from './platform-metrics-collector';
 import { ProjectSandboxRunner } from './project-runner';
 import { captureProjectRoutes, renderXhsSlidesToPng } from './screenshot-studio';
 
@@ -53,7 +56,34 @@ const connector = new PlatformConnectorManager(storage, {
     }
   },
 });
-const bridge = new LocalAgentBridgeServer(storage, runner, connector);
+
+const metricsCollector = new PlatformMetricsCollector(storage, connector, {
+  onWorkspaceChanged: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workspace:changed');
+    }
+  },
+  onProgress: (ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('metrics:syncProgress', ev);
+    }
+  },
+});
+
+const swarmRunner = new AgentSwarmRunner(storage, connector, {
+  onMissionUpdated: (mission) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('swarm:missionUpdated', mission);
+    }
+  },
+  onWorkspaceChanged: () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('workspace:changed');
+    }
+  },
+});
+
+const bridge = new LocalAgentBridgeServer(storage, runner, connector, metricsCollector, swarmRunner);
 
 function resolveCliEntryPath(): string {
   const candidates = [
@@ -178,6 +208,25 @@ function registerIpcHandlers(): void {
     (_e, input: { platform: PlatformId; patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>> }) =>
       storage.updatePlatformStats(input.platform, input.patch)
   );
+  ipcMain.handle('metrics:syncAll', () => metricsCollector.syncAllConnectedPlatforms());
+  ipcMain.handle('metrics:syncPlatform', (_e, platform: PlatformId) =>
+    metricsCollector.syncSinglePlatform(platform)
+  );
+  ipcMain.handle('metrics:resetStats', () => storage.resetPlatformStats());
+
+  // ===== Multi-Agent Swarm (PicoClaw / Claude / OpenClaw / Built-in AI) =====
+  ipcMain.handle('swarm:detectEngines', () => swarmRunner.detectEngines());
+  ipcMain.handle('swarm:listProfiles', () => storage.listAgentProfiles());
+  ipcMain.handle('swarm:saveProfile', (_e, profile: AgentWorkerProfile) =>
+    storage.saveAgentProfile(profile)
+  );
+  ipcMain.handle('swarm:deleteProfile', (_e, id: string) => storage.deleteAgentProfile(id));
+  ipcMain.handle('swarm:listMissions', () => storage.listSwarmMissions());
+  ipcMain.handle('swarm:dispatch', (_e, input: DispatchSwarmInput) =>
+    swarmRunner.dispatchMission(input)
+  );
+  ipcMain.handle('swarm:cancel', (_e, missionId: string) => swarmRunner.cancelMission(missionId));
+  ipcMain.handle('swarm:deleteMission', (_e, id: string) => storage.deleteSwarmMission(id));
   ipcMain.handle(
     'metrics:updateVariant',
     (

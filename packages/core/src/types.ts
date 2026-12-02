@@ -332,6 +332,8 @@ export interface DailyActivityMetric {
   milestoneLabel?: string;
 }
 
+export type MetricDataSource = 'none' | 'manual' | 'synced' | 'cli';
+
 export interface PlatformSnapshotMetric {
   platform: PlatformId;
   followers: number;
@@ -340,6 +342,18 @@ export interface PlatformSnapshotMetric {
   totalViews: number;
   engagementRatePct: number;
   updatedAt: string;
+  dataSource?: MetricDataSource;
+  accountName?: string;
+  postsCount?: number;
+  lastSyncError?: string;
+}
+
+export interface PlatformMetricsSyncResult {
+  platform: PlatformId;
+  ok: boolean;
+  skipped?: boolean;
+  message: string;
+  snapshot?: PlatformSnapshotMetric;
 }
 
 export interface DashboardInsight {
@@ -356,6 +370,8 @@ export interface DashboardBundle {
   platformSnapshots: PlatformSnapshotMetric[];
   schedules: ContentScheduleItem[];
   insights: DashboardInsight[];
+  hasRealPlatformData: boolean;
+  syncedPlatformsCount: number;
   totals: {
     totalWords: number;
     wordsToday: number;
@@ -367,6 +383,89 @@ export interface DashboardBundle {
     totalViews: number;
     avgEngagementPct: number;
   };
+}
+
+// ===== Multi-Agent Swarm (PicoClaw / OpenClaw / Claude Code / Codex / Built-in AI) =====
+
+export type AgentEngineType =
+  | 'picoclaw'
+  | 'openclaw'
+  | 'claude'
+  | 'codex'
+  | 'gemini'
+  | 'builtin_ai'
+  | 'custom_cli';
+
+export interface AgentEngineStatus {
+  engine: AgentEngineType;
+  label: string;
+  available: boolean;
+  command: string;
+  resolvedPath?: string;
+  versionText?: string;
+  installHint: string;
+}
+
+export interface AgentWorkerProfile {
+  id: string;
+  name: string;
+  engine: AgentEngineType;
+  role: string;
+  platforms: PlatformId[];
+  command: string;
+  argsTemplate: string;
+  systemPrompt: string;
+  enabled: boolean;
+  concurrency: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type SwarmTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'writing_done'
+  | 'pushing_draft'
+  | 'awaiting_publish'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface SwarmSubTask {
+  id: string;
+  platform: PlatformId;
+  workerProfileId: string;
+  workerName: string;
+  engine: AgentEngineType;
+  status: SwarmTaskStatus;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  title?: string;
+  wordCount?: number;
+  articleId?: string;
+  draftUrl?: string;
+  draftMessage?: string;
+  logs: string[];
+  error?: string;
+}
+
+export interface SwarmMission {
+  id: string;
+  topic: string;
+  sourceType: 'prompt' | 'github' | 'local-project';
+  projectSnapshotId?: string;
+  platforms: PlatformId[];
+  autoPushDraft: boolean;
+  notifyFeishu: boolean;
+  fallbackToBuiltinAi: boolean;
+  maxConcurrency: number;
+  status: 'running' | 'awaiting_publish' | 'completed' | 'partial_failed' | 'cancelled';
+  articleId?: string;
+  tasks: SwarmSubTask[];
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
 }
 
 export interface WorkspaceOverview {
