@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import {
   BookOpen,
   Camera,
-  Feather,
   Home,
   Info,
   Moon,
@@ -13,6 +12,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import logoImg from './assets/logo.png';
 import { AboutDialog } from './components/AboutDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { useAppStore, type NavSection } from './store/useAppStore';
@@ -76,9 +76,7 @@ export function App() {
   if (!initialized) {
     return (
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)]">
-        <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--accent)] text-white shadow-lg">
-          <Feather className="h-6 w-6" />
-        </div>
+        <img src={logoImg} alt="EasyWrite" className="h-14 w-14 rounded-2xl shadow-lg" />
         <div className="text-sm font-semibold text-[var(--text-secondary)]">
           正在唤醒 EasyWrite 易写工作台...
         </div>
@@ -92,13 +90,13 @@ export function App() {
       {!zenMode && (
         <aside className="flex w-[74px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-4">
           <div className="flex flex-col items-center gap-2">
-            {/* Brand Emblem */}
+            {/* Brand Emblem (Easy-Write EW Icon) */}
             <button
               onClick={() => setNav('home')}
-              className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md transition hover:scale-105"
-              title="EasyWrite 易写创作平台"
+              className="mb-3 flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl shadow-md transition hover:scale-105"
+              title="EasyWrite 易写创作平台 (EW)"
             >
-              <Feather className="h-5 w-5" />
+              <img src={logoImg} alt="EW" className="h-11 w-11 object-contain" />
             </button>
 
             {NAV_ITEMS.map((item) => {

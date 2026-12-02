@@ -118,6 +118,30 @@ export function NovelStudioView() {
     return () => clearTimeout(timer);
   }, [draftContent, draftTitle, draftOutline, activeChapter?.id]);
 
+  // Ctrl+S instant save shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void persistCurrentChapter().then(() => notify('当前章节已存档至本地', 'success'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeNovel?.id, activeChapter?.id, draftContent, draftTitle, draftOutline, draftHook]);
+
+  const handleGoNextChapter = async () => {
+    if (!activeNovel || !activeChapter) return;
+    await persistCurrentChapter();
+    const sorted = activeNovel.chapters.slice().sort((a, b) => a.order - b.order);
+    const idx = sorted.findIndex((c) => c.id === activeChapter.id);
+    if (idx >= 0 && idx < sorted.length - 1) {
+      setActiveNovel(activeNovel.id, sorted[idx + 1].id);
+    } else {
+      await handleAddChapter();
+    }
+  };
+
   const metrics = useMemo(() => {
     if (!activeNovel || !activeChapter) return null;
     return evaluateNovelChapterMetrics(
@@ -617,12 +641,18 @@ export function NovelStudioView() {
                 <span>段均字数：{metrics?.avgParagraphLength ?? 0} 字</span>
                 <span>对话占比：{metrics?.dialogueRatioPct ?? 0}%</span>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3">
                 {metrics?.hasEndingHook ? (
                   <span className="text-emerald-600">✓ 检测到章末悬念钩子</span>
                 ) : (
                   <span className="text-amber-600">建议在章尾补充悬念钩子</span>
                 )}
+                <button
+                  onClick={() => void handleGoNextChapter()}
+                  className="rounded-lg bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)] hover:opacity-90"
+                >
+                  下一章 →
+                </button>
               </div>
             </div>
           </div>

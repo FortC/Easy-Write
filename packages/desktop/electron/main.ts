@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
 import {
   analyzeProject,
   generateNovelBlueprint,
@@ -25,6 +25,7 @@ import { ProjectSandboxRunner } from './project-runner';
 import { captureProjectRoutes, renderXhsSlidesToPng } from './screenshot-studio';
 
 let mainWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
 const storage = new WorkspaceStorage();
 
 const runner = new ProjectSandboxRunner({
@@ -59,13 +60,68 @@ function resolveCliEntryPath(): string {
   return candidates.find((p) => p && fs.existsSync(p)) || candidates[0];
 }
 
+function resolveAssetIcon(fileName: string): string | undefined {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'icons', fileName),
+    path.resolve(__dirname, '../assets', fileName),
+    path.resolve(process.cwd(), 'packages/desktop/assets', fileName),
+    path.resolve(process.cwd(), 'assets', fileName),
+  ];
+  return candidates.find((p) => p && fs.existsSync(p));
+}
+
+function createAppTray(): void {
+  if (appTray) return;
+  const trayIconPath = resolveAssetIcon('icon_tray.ico') || resolveAssetIcon('icon.ico') || resolveAssetIcon('icon.png');
+  if (!trayIconPath) return;
+  const icon = nativeImage.createFromPath(trayIconPath);
+  if (icon.isEmpty()) return;
+
+  appTray = new Tray(icon);
+  appTray.setToolTip(`EasyWrite 易写 v${app.getVersion()} (Agent Bridge: 127.0.0.1:${bridge.port})`);
+  appTray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: '打开 EasyWrite 主窗口',
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          } else {
+            mainWindow = createMainWindow();
+          }
+        },
+      },
+      {
+        label: '打开本地工作空间目录',
+        click: () => void shell.openPath(storage.workspaceDir),
+      },
+      { type: 'separator' },
+      {
+        label: '退出 EasyWrite',
+        click: () => app.quit(),
+      },
+    ])
+  );
+  appTray.on('double-click', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
+
 function createMainWindow(): BrowserWindow {
+  const winIconPath = resolveAssetIcon('icon.ico') || resolveAssetIcon('icon.png');
   const win = new BrowserWindow({
     width: 1460,
     height: 920,
     minWidth: 1120,
     minHeight: 720,
     title: 'EasyWrite 易写 — 全能 AI 创作与多平台草稿分发工作台',
+    icon: winIconPath,
     backgroundColor: '#FAF9F6',
     autoHideMenuBar: true,
     webPreferences: {
@@ -132,6 +188,30 @@ function registerIpcHandlers(): void {
       filters: [{ name: '图片文件', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
     });
     return res.canceled ? null : res.filePaths[0] || null;
+  });
+
+  ipcMain.handle(
+    'fs:savePastedImage',
+    (_e, input: { base64: string; ext?: string; bucket?: string }) => {
+      const dir = storage.getScreenshotsDir(input.bucket || 'pasted');
+      const ext = (input.ext || 'png').replace(/[^a-zA-Z0-9]/g, '').toLowerCase() || 'png';
+      const filePath = path.join(dir, `paste_${Date.now().toString(36)}.${ext}`);
+      const cleanBase64 = input.base64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
+      fs.writeFileSync(filePath, Buffer.from(cleanBase64, 'base64'));
+      return filePath;
+    }
+  );
+
+  ipcMain.handle('fs:exportMarkdown', async (_e, input: { fileName: string; content: string }) => {
+    const safeName = (input.fileName || 'article').replace(/[<>:"/\\|?*]/g, '_').slice(0, 60);
+    const res = await dialog.showSaveDialog({
+      title: '导出 Markdown 文稿',
+      defaultPath: path.join(storage.getExportsDir(), `${safeName}.md`),
+      filters: [{ name: 'Markdown 文件', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, input.content, 'utf8');
+    return res.filePath;
   });
 
   ipcMain.handle('shell:openPath', async (_e, targetPath: string) => {
@@ -375,6 +455,9 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId('com.caoyuhao.easywrite');
+  }
   app.setAboutPanelOptions({
     applicationName: 'EasyWrite（易写）',
     applicationVersion: app.getVersion(),
@@ -385,6 +468,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   await bridge.start();
   mainWindow = createMainWindow();
+  createAppTray();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

@@ -1,6 +1,6 @@
 {
   "name": "@easywrite/desktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "EasyWrite PC 端综合 AI 写作、项目仿真截图与多平台草稿分发桌面工作台",
   "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",
   "license": "MIT",
@@ -64,6 +64,10 @@
       {
         "from": "resources/cli",
         "to": "cli"
+      },
+      {
+        "from": "assets/icons",
+        "to": "icons"
       }
     ],
     "win": {
@@ -84,6 +88,9 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "EasyWrite",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "installerHeaderIcon": "assets/icon.ico",
       "artifactName": "EasyWrite-Setup-${version}.${ext}",
       "installerLanguages": [
         "zh_CN",

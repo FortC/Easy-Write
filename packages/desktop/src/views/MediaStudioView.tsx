@@ -1,18 +1,28 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { marked } from 'marked';
 import {
+  Bold,
   Camera,
   Check,
+  Code2,
   Copy,
   Download,
+  ExternalLink,
+  FilePlus2,
   Film,
   FolderGit2,
+  Heading2,
+  Heading3,
   ImagePlus,
+  List,
   Loader2,
+  Minus,
   Plus,
+  Quote,
   Send,
   Smartphone,
   Sparkles,
+  Table2,
   Trash2,
   Wand2,
 } from 'lucide-react';
@@ -20,6 +30,7 @@ import {
   adaptContentForPlatform,
   buildDouyinScriptFromMarkdown,
   buildXhsSlidesFromMarkdown,
+  countChineseWords,
   MEDIA_PLATFORMS,
   PLATFORMS,
   renderMarkdownToWeChatHtml,
@@ -62,6 +73,7 @@ export function MediaStudioView() {
   const [varSummary, setVarSummary] = useState('');
   const [varContent, setVarContent] = useState('');
   const [selectedXhsIndex, setSelectedXhsIndex] = useState(0);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Create article modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -112,6 +124,149 @@ export function MediaStudioView() {
     }, 950);
     return () => clearTimeout(timer);
   }, [varTitle, varContent, activeArticle?.id, activePlatform]);
+
+  // Ctrl+S instant save shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void persistVariant().then(() => notify('当前稿件已存档至本地工作空间', 'success'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeArticle?.id, activePlatform, varTitle, varContent, varTags, varSummary]);
+
+  const insertAtCursor = (prefix: string, suffix = '', placeholder = '') => {
+    const el = editorRef.current;
+    if (!el) {
+      setVarContent((prev) => prev + prefix + placeholder + suffix);
+      return;
+    }
+    const start = el.selectionStart ?? varContent.length;
+    const end = el.selectionEnd ?? varContent.length;
+    const selected = varContent.slice(start, end) || placeholder;
+    const next = varContent.slice(0, start) + prefix + selected + suffix + varContent.slice(end);
+    setVarContent(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursorPos = start + prefix.length + selected.length;
+      el.setSelectionRange(cursorPos, cursorPos);
+    });
+  };
+
+  const handlePasteImage = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!activeArticle) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((it) => it.type.startsWith('image/'));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const ext = file.type.split('/')[1] || 'png';
+      const savedPath = await window.easywrite.savePastedImage({
+        base64: dataUrl,
+        ext,
+        bucket: activeArticle.id,
+      });
+      const norm = savedPath.replace(/\\/g, '/');
+      const label = `截图_${new Date().toLocaleTimeString().replace(/:/g, '')}`;
+      insertAtCursor(`\n![${label}](${norm})\n`);
+      await saveArticle({
+        ...activeArticle,
+        screenshots: [
+          ...activeArticle.screenshots,
+          {
+            id: `paste_${Date.now().toString(36)}`,
+            route: 'clipboard',
+            label,
+            caption: `${label}（粘贴截图）`,
+            device: 'desktop',
+            frameStyle: 'none',
+            rawPath: savedPath,
+            styledPath: savedPath,
+            width: 1200,
+            height: 800,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      });
+      notify('已自动保存粘贴的截图并插入正文（同步 CSDN/知乎时自动传官方图床）！', 'success');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleCreateBlankArticle = async () => {
+    const now = new Date().toISOString();
+    const blank: MediaArticle = {
+      id: `art_${Date.now().toString(36)}`,
+      title: '未命名新稿件',
+      sourceType: 'prompt',
+      sourceRef: '手动新建',
+      prompt: '',
+      screenshots: [],
+      baseContent: '',
+      variants: {
+        [activePlatform]: {
+          platform: activePlatform,
+          title: '未命名新稿件',
+          summary: '',
+          tags: [],
+          content: '',
+          status: 'draft',
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = await saveArticle(blank);
+    setActiveArticle(saved.id);
+    notify('已新建空白草稿，支持直接粘贴图文与截图！', 'success');
+  };
+
+  const handleGenerateAllPlatforms = async () => {
+    if (!activeArticle || aiBusy) return;
+    await persistVariant();
+    setAiBusy(true);
+    try {
+      const nextVariants = { ...activeArticle.variants };
+      let base = varContent || activeArticle.baseContent;
+      for (const p of MEDIA_PLATFORMS) {
+        const res = await window.easywrite.aiGenerateVariant({
+          platform: p.id,
+          prompt: activeArticle.prompt || varTitle || activeArticle.title,
+          projectId: activeArticle.projectSnapshotId,
+          screenshots: activeArticle.screenshots,
+          baseContent: base || undefined,
+          wechatThemeId,
+        });
+        nextVariants[p.id] = res.variant;
+        if (!base) base = res.variant.content;
+      }
+      await saveArticle({
+        ...activeArticle,
+        baseContent: base,
+        variants: nextVariants,
+      });
+      notify('已一次性生成全部 6 个自媒体平台专属版本！', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '批量生成失败', 'error');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleExportMd = async () => {
+    const out = await window.easywrite.exportMarkdownFile({
+      fileName: varTitle || 'article',
+      content: `# ${varTitle}\n\n${varContent}\n`,
+    });
+    if (out) notify(`已导出 Markdown：${out}`, 'success');
+  };
 
   // Preload local screenshot data URLs for live Markdown / WeChat preview
   useEffect(() => {
@@ -503,14 +658,24 @@ export function MediaStudioView() {
     <div className="flex h-full overflow-hidden">
       {/* Left Article List Sidebar */}
       <div className="flex w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-          <span className="text-xs font-bold text-[var(--text-secondary)]">自媒体稿件库</span>
-          <button
-            onClick={() => setCreateOpen(true)}
-            className="ew-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold"
-          >
-            <Plus className="h-3 w-3" /> 新建创作
-          </button>
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
+          <span className="text-xs font-bold text-[var(--text-secondary)]">稿件存档 ({articles.length})</span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => void handleCreateBlankArticle()}
+              className="ew-btn-subtle inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold"
+              title="新建空白手动编辑稿件"
+            >
+              <FilePlus2 className="h-3 w-3" /> 空白
+            </button>
+            <button
+              onClick={() => setCreateOpen(true)}
+              className="ew-btn-primary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold"
+              title="AI 向导新建多平台稿件"
+            >
+              <Plus className="h-3 w-3" /> AI新建
+            </button>
+          </div>
         </div>
         <div className="flex-1 space-y-1.5 overflow-y-auto p-2.5">
           {articles.map((art) => {
@@ -584,34 +749,49 @@ export function MediaStudioView() {
               })}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 disabled={aiBusy}
                 onClick={() => void handleGeneratePlatform(activePlatform)}
-                className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold"
               >
                 {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5 text-[var(--accent)]" />}
-                AI 适配生成
+                AI 适配
+              </button>
+              <button
+                disabled={aiBusy}
+                onClick={() => void handleGenerateAllPlatforms()}
+                className="ew-btn-subtle rounded-xl px-2.5 py-1.5 text-xs font-semibold"
+                title="一键为全部 6 个自媒体平台生成专属风格版本"
+              >
+                生成全 6 平台
               </button>
               <button
                 onClick={() => void handleCopyFormatted()}
-                className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium"
               >
                 <Copy className="h-3.5 w-3.5" />
-                {activePlatform === 'wechat' ? '复制带样式富文本' : '复制正文'}
+                {activePlatform === 'wechat' ? '复制微信样式' : '复制'}
+              </button>
+              <button
+                onClick={() => void handleExportMd()}
+                className="ew-btn-subtle rounded-xl px-2.5 py-1.5 text-xs font-medium"
+                title="导出当前文稿为 .md 文件"
+              >
+                导出 MD
               </button>
               <button
                 disabled={syncing}
                 onClick={() => void handlePushDraft()}
-                className="ew-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold"
+                className="ew-btn-primary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold"
               >
                 {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-                存档并推 {PLATFORMS[activePlatform].shortName} 草稿箱
+                推 {PLATFORMS[activePlatform].shortName} 草稿
               </button>
               <button
                 disabled={syncing}
                 onClick={() => setBatchModalOpen(true)}
-                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-semibold text-[var(--accent)]"
+                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-[var(--accent)]"
               >
                 一键多平台
               </button>
@@ -679,13 +859,71 @@ export function MediaStudioView() {
                 </div>
               </div>
 
+              {/* Markdown Quick Formatting Toolbar */}
+              <div className="flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 px-3 py-1.5">
+                {(
+                  [
+                    [Heading2, '二级标题', '\n## ', '', '小节标题'],
+                    [Heading3, '三级标题', '\n### ', '', '要点标题'],
+                    [Bold, '加粗', '**', '**', '重点内容'],
+                    [Quote, '引用', '\n> ', '', '引用说明或金句'],
+                    [Code2, '代码块', '\n```ts\n', '\n```\n', '// 在此粘贴代码'],
+                    [List, '列表', '\n- ', '', '清单要点'],
+                    [Table2, '对比表', '\n| 维度 | 方案 A | 方案 B |\n| :--- | :--- | :--- |\n| 特点 | ', ' | — |\n', '示例'],
+                    [Minus, '分割线', '\n\n---\n\n', '', ''],
+                  ] as const
+                ).map(([Icon, title, pre, suf, ph]) => (
+                  <button
+                    key={title}
+                    type="button"
+                    onClick={() => insertAtCursor(pre, suf, ph)}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                    title={title}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span className="hidden xl:inline">{title}</span>
+                  </button>
+                ))}
+                <span className="ml-auto text-[10px] text-[var(--text-muted)]">
+                  支持 Ctrl+V 直接粘贴截图 · Ctrl+S 保存
+                </span>
+              </div>
+
               <textarea
+                ref={editorRef}
                 value={varContent}
                 onChange={(e) => setVarContent(e.target.value)}
+                onPaste={(e) => void handlePasteImage(e)}
                 onBlur={() => void persistVariant()}
-                placeholder={`在这里编写或点击右上角「AI 适配生成」产出 ${PLATFORMS[activePlatform].name} 专属版本...`}
+                placeholder={`在这里编写、直接 Ctrl+V 粘贴截图，或点击上方「AI 适配」产出 ${PLATFORMS[activePlatform].name} 专属版本...`}
                 className="flex-1 resize-none bg-transparent p-5 font-mono text-[13.5px] leading-7 text-[var(--text-primary)] outline-none"
               />
+
+              {/* Live Word Count & Sync Status Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5 text-[11px] text-[var(--text-muted)]">
+                <div className="flex items-center gap-3">
+                  <span>
+                    字数：<strong className="text-[var(--text-primary)]">{countChineseWords(varContent)}</strong>
+                    （推荐 {PLATFORMS[activePlatform].recommendedWordRange[0]}–{PLATFORMS[activePlatform].recommendedWordRange[1]}）
+                  </span>
+                  <span>约 {Math.max(1, Math.ceil(countChineseWords(varContent) / 380))} 分钟阅读</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {activeVariant?.lastSyncedAt && (
+                    <button
+                      onClick={() =>
+                        void window.easywrite.openPlatformDraftBox(
+                          activePlatform,
+                          activeVariant.lastSyncUrl
+                        )
+                      }
+                      className="inline-flex items-center gap-1 font-semibold text-emerald-600 hover:underline"
+                    >
+                      ✓ 已存草稿 <ExternalLink className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Right Platform-Adaptive Preview Pane */}

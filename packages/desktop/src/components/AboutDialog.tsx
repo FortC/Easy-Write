@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Feather, Github, Globe, Mail, ShieldCheck, X } from 'lucide-react';
+import { ExternalLink, Github, Globe, Mail, ShieldCheck, X } from 'lucide-react';
+import logoImg from '../assets/logo.png';
 
 interface AboutDialogProps {
   open: boolean;
@@ -41,9 +42,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
       >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-md">
-              <Feather className="h-6 w-6" />
-            </div>
+            <img src={logoImg} alt="EasyWrite" className="h-12 w-12 rounded-xl shadow-md" />
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-bold">{meta.name}</h3>

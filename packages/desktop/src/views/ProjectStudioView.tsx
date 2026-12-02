@@ -451,6 +451,24 @@ export function ProjectStudioView() {
                     placeholder="http://127.0.0.1:5173 或 https://example.com"
                     className="ew-input w-full rounded-xl px-3 py-2 font-mono text-xs"
                   />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="text-[var(--text-muted)]">快捷地址：</span>
+                    {[
+                      ['Vite :5173', 'http://127.0.0.1:5173'],
+                      ['Next/Node :3000', 'http://127.0.0.1:3000'],
+                      ['Java/Vue :8080', 'http://127.0.0.1:8080'],
+                      ['FastAPI :8000', 'http://127.0.0.1:8000'],
+                    ].map(([label, url]) => (
+                      <button
+                        key={url}
+                        type="button"
+                        onClick={() => setCustomTargetUrl(url)}
+                        className="rounded-md bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
@@ -588,12 +606,23 @@ export function ProjectStudioView() {
                             {shot.route} · {shot.width}×{shot.height} · {shot.frameStyle}
                           </div>
                         </div>
-                        <button
-                          onClick={() => void window.easywrite.openPath(shot.styledPath || shot.rawPath)}
-                          className="ew-btn-subtle shrink-0 rounded-lg px-2.5 py-1 text-[11px]"
-                        >
-                          查看原图
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            onClick={() => void window.easywrite.openPath(shot.styledPath || shot.rawPath)}
+                            className="ew-btn-subtle rounded-lg px-2.5 py-1 text-[11px]"
+                          >
+                            查看原图
+                          </button>
+                          <button
+                            onClick={() =>
+                              setCapturedShots((prev) => prev.filter((item) => item.id !== shot.id))
+                            }
+                            className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-500"
+                            title="移除此截图"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}

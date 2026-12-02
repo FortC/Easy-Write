@@ -62,6 +62,8 @@ export interface EasyWriteAPI {
   }>;
   pickFolder: () => Promise<string | null>;
   pickImageFile: () => Promise<string | null>;
+  savePastedImage: (input: { base64: string; ext?: string; bucket?: string }) => Promise<string>;
+  exportMarkdownFile: (input: { fileName: string; content: string }) => Promise<string | null>;
   openPath: (targetPath: string) => Promise<void>;
   copyRichText: (payload: { text: string; html?: string }) => Promise<boolean>;
   getBridgeInfo: () => Promise<{ running: boolean; port: number; cliPath: string }>;
@@ -163,6 +165,8 @@ const api: EasyWriteAPI = {
   testAiConnection: () => ipcRenderer.invoke('ai:testConnection'),
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
   pickImageFile: () => ipcRenderer.invoke('dialog:pickImage'),
+  savePastedImage: (input) => ipcRenderer.invoke('fs:savePastedImage', input),
+  exportMarkdownFile: (input) => ipcRenderer.invoke('fs:exportMarkdown', input),
   openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
   copyRichText: (payload) => ipcRenderer.invoke('clipboard:write', payload),
   getBridgeInfo: () => ipcRenderer.invoke('bridge:info'),
