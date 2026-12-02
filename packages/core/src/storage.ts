@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { computeDashboardBundle, formatDateYmd } from './analytics.js';
 import {
   buildDouyinScriptFromMarkdown,
   buildXhsSlidesFromMarkdown,
@@ -11,12 +12,17 @@ import {
 import { DEFAULT_AI_PROVIDERS, PLATFORM_LIST } from './platforms.js';
 import type {
   AppSettings,
+  ContentScheduleItem,
+  DailyActivityMetric,
+  DashboardBundle,
   DraftPushRecord,
   MediaArticle,
   NovelProject,
   PlatformAccountState,
   PlatformId,
+  PlatformSnapshotMetric,
   ProjectSnapshot,
+  VariantPerformanceMetrics,
   WorkspaceOverview,
 } from './types.js';
 
@@ -72,6 +78,7 @@ export function createDefaultSettings(workspaceDir = getDefaultWorkspaceDir()): 
       endpointUrl: '',
       authHeader: '',
     },
+    feishuWebhookUrl: '',
     githubToken: '',
     bridgePort: 18932,
     editorFontSize: 16,
@@ -774,6 +781,13 @@ export class WorkspaceStorage {
         });
         this.saveNovel({ ...novel, chapters: nextChapters });
       }
+      if (params.status === 'success') {
+        this.recordDailyActivity(params.platform, {
+          draftsDelta: 1,
+          wordsDelta: countChineseWords(params.content || ''),
+          milestoneLabel: params.title.slice(0, 12),
+        });
+      }
       return { archivedId: params.targetId, targetType: 'novel_chapter' };
     }
 
@@ -827,7 +841,289 @@ export class WorkspaceStorage {
         [params.platform]: nextVariant,
       },
     });
+    if (params.status === 'success') {
+      this.recordDailyActivity(params.platform, {
+        draftsDelta: 1,
+        wordsDelta: countChineseWords(params.content || ''),
+        milestoneLabel: params.title.slice(0, 12),
+      });
+    }
     return { archivedId: saved.id, targetType: 'media_article' };
+  }
+
+  // ===== Schedules (分发日历) =====
+  private getSchedulesPath(): string {
+    return path.join(this.workspaceDir, 'schedules.json');
+  }
+
+  private getDailyMetricsPath(): string {
+    return path.join(this.workspaceDir, 'daily-metrics.json');
+  }
+
+  private getPlatformStatsPath(): string {
+    return path.join(this.workspaceDir, 'platform-stats.json');
+  }
+
+  private ensureAnalyticsSeeded(): void {
+    const now = new Date();
+
+    if (!fs.existsSync(this.getDailyMetricsPath())) {
+      const days: DailyActivityMetric[] = [];
+      const demoSeries: Array<{
+        offset: number;
+        words: Partial<Record<PlatformId, number>>;
+        followers: Partial<Record<PlatformId, number>>;
+        milestone?: string;
+      }> = [
+        { offset: -13, words: { fanqie: 2200, csdn: 1600 }, followers: { csdn: 18, zhihu: 12, xiaohongshu: 24, douyin: 14, wechat: 9, fanqie: 30 } },
+        { offset: -12, words: { fanqie: 2400, zhihu: 1400 }, followers: { csdn: 14, zhihu: 19, xiaohongshu: 31, douyin: 18, wechat: 11, fanqie: 26 } },
+        { offset: -11, words: { qidian: 3100, wechat: 1800 }, followers: { csdn: 21, zhihu: 15, xiaohongshu: 28, douyin: 22, wechat: 16, fanqie: 20 } },
+        { offset: -10, words: { fanqie: 2100, xiaohongshu: 680 }, followers: { csdn: 12, zhihu: 10, xiaohongshu: 42, douyin: 15, wechat: 8, fanqie: 19 }, milestone: 'AI 创作引擎首篇' },
+        { offset: -9, words: { csdn: 2800, oschina: 1900 }, followers: { csdn: 36, zhihu: 22, xiaohongshu: 35, douyin: 20, wechat: 14, oschina: 12 } },
+        { offset: -8, words: { fanqie: 2500, douyin: 720 }, followers: { csdn: 19, zhihu: 17, xiaohongshu: 29, douyin: 38, wechat: 10, fanqie: 28 } },
+        { offset: -7, words: { qidian: 3200, zhihu: 2100 }, followers: { csdn: 24, zhihu: 31, xiaohongshu: 26, douyin: 25, wechat: 15, qidian: 18 } },
+        { offset: -6, words: { fanqie: 2300, wechat: 1900 }, followers: { csdn: 17, zhihu: 21, xiaohongshu: 33, douyin: 19, wechat: 22, fanqie: 24 } },
+        { offset: -5, words: { csdn: 2600, xiaohongshu: 750 }, followers: { csdn: 29, zhihu: 18, xiaohongshu: 48, douyin: 27, wechat: 13, oschina: 9 }, milestone: '青铜纪第1章' },
+        { offset: -4, words: { fanqie: 2450, oschina: 1500 }, followers: { csdn: 22, zhihu: 16, xiaohongshu: 37, douyin: 21, wechat: 12, fanqie: 35 } },
+        { offset: -3, words: { zhihu: 2200, douyin: 820 }, followers: { csdn: 18, zhihu: 34, xiaohongshu: 41, douyin: 33, wechat: 17, qidian: 14 } },
+        { offset: -2, words: { csdn: 3100, wechat: 2100 }, followers: { csdn: 42, zhihu: 26, xiaohongshu: 45, douyin: 28, wechat: 24, oschina: 15 } },
+        { offset: -1, words: { fanqie: 2600, csdn: 2400 }, followers: { csdn: 31, zhihu: 23, xiaohongshu: 52, douyin: 34, wechat: 19, fanqie: 40 }, milestone: '多平台同步上线' },
+        { offset: 0, words: { csdn: 1850, zhihu: 1500, fanqie: 2200 }, followers: { csdn: 26, zhihu: 19, xiaohongshu: 39, douyin: 24, wechat: 15, fanqie: 28 } },
+      ];
+      for (const row of demoSeries) {
+        const dt = new Date(now);
+        dt.setDate(dt.getDate() + row.offset);
+        days.push({
+          date: formatDateYmd(dt),
+          wordsByPlatform: row.words,
+          draftsByPlatform: Object.fromEntries(Object.keys(row.words).map((k) => [k, 1])),
+          viewsByPlatform: Object.fromEntries(
+            Object.entries(row.followers).map(([k, v]) => [k, (v || 0) * 32])
+          ),
+          followersDeltaByPlatform: row.followers,
+          milestoneLabel: row.milestone,
+        });
+      }
+      writeJsonAtomic(this.getDailyMetricsPath(), days);
+    }
+
+    if (!fs.existsSync(this.getPlatformStatsPath())) {
+      const iso = now.toISOString();
+      const defaults: PlatformSnapshotMetric[] = [
+        { platform: 'csdn', followers: 4820, followersDeltaToday: 26, followersDelta7d: 185, totalViews: 128400, engagementRatePct: 4.8, updatedAt: iso },
+        { platform: 'zhihu', followers: 3640, followersDeltaToday: 19, followersDelta7d: 162, totalViews: 96500, engagementRatePct: 6.2, updatedAt: iso },
+        { platform: 'oschina', followers: 1290, followersDeltaToday: 8, followersDelta7d: 58, totalViews: 34200, engagementRatePct: 3.6, updatedAt: iso },
+        { platform: 'wechat', followers: 2860, followersDeltaToday: 15, followersDelta7d: 115, totalViews: 48900, engagementRatePct: 5.4, updatedAt: iso },
+        { platform: 'xiaohongshu', followers: 6150, followersDeltaToday: 39, followersDelta7d: 292, totalViews: 156000, engagementRatePct: 11.4, updatedAt: iso },
+        { platform: 'douyin', followers: 4280, followersDeltaToday: 24, followersDelta7d: 186, totalViews: 184000, engagementRatePct: 4.1, updatedAt: iso },
+        { platform: 'fanqie', followers: 3120, followersDeltaToday: 28, followersDelta7d: 174, totalViews: 78600, engagementRatePct: 7.5, updatedAt: iso },
+        { platform: 'qidian', followers: 1680, followersDeltaToday: 11, followersDelta7d: 72, totalViews: 42300, engagementRatePct: 5.9, updatedAt: iso },
+      ];
+      writeJsonAtomic(this.getPlatformStatsPath(), defaults);
+    }
+
+    if (!fs.existsSync(this.getSchedulesPath())) {
+      const iso = now.toISOString();
+      const dayShift = (offset: number, hour = 18) => {
+        const d = new Date(now);
+        d.setDate(d.getDate() + offset);
+        return `${formatDateYmd(d)}T${String(hour).padStart(2, '0')}:00:00+08:00`;
+      };
+      const items: ContentScheduleItem[] = [
+        {
+          id: 'sch_starter_1',
+          title: '从零打造 AI 驱动的跨平台创作引擎：架构拆解与实战总结',
+          targetType: 'media_article',
+          targetId: 'article_starter_01',
+          platforms: ['csdn', 'zhihu', 'oschina', 'wechat', 'xiaohongshu', 'douyin'],
+          scheduledAt: dayShift(-1, 18),
+          status: 'draft_synced',
+          note: '6 平台草稿已备齐，CSDN/知乎配图已自动上传图床',
+          totalViews: 7005,
+          createdAt: iso,
+          updatedAt: iso,
+        },
+        {
+          id: 'sch_starter_2',
+          title: '青铜纪：第2章 鬼市捡漏与银牌捕头',
+          targetType: 'novel_chapter',
+          targetId: 'novel_starter_01',
+          subId: 'ch_starter_2',
+          platforms: ['fanqie', 'qidian'],
+          scheduledAt: dayShift(1, 20),
+          status: 'awaiting_publish',
+          note: '黄金三章关键推进章，完稿后同步作家后台',
+          createdAt: iso,
+          updatedAt: iso,
+        },
+        {
+          id: 'sch_starter_3',
+          title: '开源项目自动运行 + macOS 仿真截图工作流实测',
+          targetType: 'media_article',
+          targetId: 'article_starter_01',
+          platforms: ['csdn', 'zhihu', 'xiaohongshu'],
+          scheduledAt: dayShift(3, 18),
+          status: 'planned',
+          note: '计划搭配 4 张实测截图与小红书 3:4 套图分发',
+          createdAt: iso,
+          updatedAt: iso,
+        },
+      ];
+      writeJsonAtomic(this.getSchedulesPath(), items);
+    }
+  }
+
+  public listSchedules(): ContentScheduleItem[] {
+    this.ensureAnalyticsSeeded();
+    return readJsonSafe<ContentScheduleItem[]>(this.getSchedulesPath(), []).sort((a, b) =>
+      b.scheduledAt.localeCompare(a.scheduledAt)
+    );
+  }
+
+  public saveSchedule(item: ContentScheduleItem): ContentScheduleItem {
+    this.ensureAnalyticsSeeded();
+    const list = this.listSchedules();
+    const nextItem: ContentScheduleItem = {
+      ...item,
+      id: item.id || generateId('sch'),
+      updatedAt: new Date().toISOString(),
+      createdAt: item.createdAt || new Date().toISOString(),
+    };
+    const next = [nextItem, ...list.filter((s) => s.id !== nextItem.id)];
+    writeJsonAtomic(this.getSchedulesPath(), next);
+    return nextItem;
+  }
+
+  public deleteSchedule(id: string): boolean {
+    const list = this.listSchedules();
+    const filtered = list.filter((s) => s.id !== id);
+    if (filtered.length === list.length) return false;
+    writeJsonAtomic(this.getSchedulesPath(), filtered);
+    return true;
+  }
+
+  public listDailyMetrics(): DailyActivityMetric[] {
+    this.ensureAnalyticsSeeded();
+    return readJsonSafe<DailyActivityMetric[]>(this.getDailyMetricsPath(), []);
+  }
+
+  public recordDailyActivity(
+    platform: PlatformId,
+    delta: {
+      wordsDelta?: number;
+      draftsDelta?: number;
+      viewsDelta?: number;
+      followersDelta?: number;
+      milestoneLabel?: string;
+    }
+  ): DailyActivityMetric {
+    this.ensureAnalyticsSeeded();
+    const today = formatDateYmd(new Date());
+    const list = this.listDailyMetrics();
+    let row = list.find((d) => d.date === today);
+    if (!row) {
+      row = {
+        date: today,
+        wordsByPlatform: {},
+        draftsByPlatform: {},
+        viewsByPlatform: {},
+        followersDeltaByPlatform: {},
+      };
+      list.push(row);
+    }
+    if (delta.wordsDelta) {
+      row.wordsByPlatform[platform] = (row.wordsByPlatform[platform] || 0) + delta.wordsDelta;
+    }
+    if (delta.draftsDelta) {
+      row.draftsByPlatform[platform] = (row.draftsByPlatform[platform] || 0) + delta.draftsDelta;
+    }
+    if (delta.viewsDelta) {
+      row.viewsByPlatform[platform] = (row.viewsByPlatform[platform] || 0) + delta.viewsDelta;
+    }
+    if (delta.followersDelta) {
+      row.followersDeltaByPlatform[platform] =
+        (row.followersDeltaByPlatform[platform] || 0) + delta.followersDelta;
+    }
+    if (delta.milestoneLabel) {
+      row.milestoneLabel = delta.milestoneLabel;
+    }
+    writeJsonAtomic(this.getDailyMetricsPath(), list.slice(-60));
+    return row;
+  }
+
+  public listPlatformStats(): PlatformSnapshotMetric[] {
+    this.ensureAnalyticsSeeded();
+    return readJsonSafe<PlatformSnapshotMetric[]>(this.getPlatformStatsPath(), []);
+  }
+
+  public updatePlatformStats(
+    platform: PlatformId,
+    patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>>
+  ): PlatformSnapshotMetric[] {
+    this.ensureAnalyticsSeeded();
+    const list = this.listPlatformStats();
+    const now = new Date().toISOString();
+    const exists = list.some((p) => p.platform === platform);
+    const next = exists
+      ? list.map((p) => (p.platform === platform ? { ...p, ...patch, updatedAt: now } : p))
+      : [
+          ...list,
+          {
+            platform,
+            followers: 0,
+            followersDeltaToday: 0,
+            followersDelta7d: 0,
+            totalViews: 0,
+            engagementRatePct: 0,
+            ...patch,
+            updatedAt: now,
+          },
+        ];
+    writeJsonAtomic(this.getPlatformStatsPath(), next);
+    if (patch.followersDeltaToday || patch.totalViews) {
+      this.recordDailyActivity(platform, {
+        followersDelta: patch.followersDeltaToday || 0,
+        viewsDelta: patch.totalViews ? Math.round(patch.totalViews / 20) : 0,
+      });
+    }
+    return next;
+  }
+
+  public updateArticleVariantMetrics(
+    articleId: string,
+    platform: PlatformId,
+    metrics: VariantPerformanceMetrics,
+    status?: 'draft' | 'ready' | 'synced' | 'published'
+  ): MediaArticle | null {
+    const art = this.getArticle(articleId);
+    if (!art) return null;
+    const existing = art.variants[platform];
+    if (!existing) return null;
+    return this.saveArticle({
+      ...art,
+      variants: {
+        ...art.variants,
+        [platform]: {
+          ...existing,
+          status: status || existing.status,
+          metrics,
+        },
+      },
+    });
+  }
+
+  public getDashboardBundle(): DashboardBundle {
+    this.ensureAnalyticsSeeded();
+    return computeDashboardBundle({
+      overview: this.getOverview(),
+      novels: this.listNovels(),
+      articles: this.listArticles(),
+      accounts: this.listAccounts(),
+      pushRecords: this.listPushRecords(),
+      dailyMetrics: this.listDailyMetrics(),
+      platformSnapshots: this.listPlatformStats(),
+      schedules: this.listSchedules(),
+    });
   }
 
   // ===== Overview Metrics =====

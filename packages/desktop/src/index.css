@@ -1,37 +1,70 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg-canvas: #faf9f6;
+  color-scheme: light;
+  --plat-douyin: #1d1d1f;
+  --bg-canvas: #f5f5f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #f3f1ec;
-  --bg-hover: #ebe8e1;
-  --text-primary: #1c1917;
-  --text-secondary: #57534e;
-  --text-muted: #78716c;
-  --border-subtle: #e7e5e0;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-soft: #eef2ff;
+  --bg-subtle: #f2f2f5;
+  --bg-hover: #e8e8ed;
+  --text-primary: #1d1d1f;
+  --text-secondary: #6e6e73;
+  --text-muted: #8e8e93;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+  --accent: #0071e3;
+  --accent-hover: #0062c4;
+  --accent-soft: rgba(0, 113, 227, 0.11);
   --gold: #d97706;
-  --shadow-soft: 0 2px 10px rgba(28, 25, 23, 0.04);
-  --shadow-card: 0 8px 28px rgba(28, 25, 23, 0.06);
+  --good: #1f9d4c;
+  --good-bg: #e7f6ec;
+  --info: #0a66d1;
+  --info-bg: #e6f0fc;
+  --warn: #c76a00;
+  --warn-bg: #fff1dc;
+  --crit: #d70015;
+  --crit-bg: #fde8ea;
+  --purple: #5e5ce6;
+  --purple-bg: #eeeefd;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.05);
+  --shadow-card: 0 2px 4px rgba(0, 0, 0, 0.05), 0 16px 36px rgba(0, 0, 0, 0.09);
+  --nav-track: rgba(0, 0, 0, 0.055);
+  --nav-active-bg: #ffffff;
+  --nav-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 
 .dark {
-  --bg-canvas: #111215;
-  --bg-surface: #181a1f;
-  --bg-subtle: #20232a;
-  --bg-hover: #282c36;
-  --text-primary: #f3f4f6;
-  --text-secondary: #b5bac4;
-  --text-muted: #7d8594;
-  --border-subtle: #2a2e38;
-  --accent: #818cf8;
-  --accent-hover: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.16);
+  color-scheme: dark;
+  --plat-douyin: #38bdf8;
+  --bg-canvas: #0c0d11;
+  --bg-surface: #15171e;
+  --bg-subtle: #1d202a;
+  --bg-hover: #262a37;
+  --text-primary: #f5f5f7;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --accent: #2997ff;
+  --accent-hover: #0a84ff;
+  --accent-soft: rgba(41, 151, 255, 0.16);
   --gold: #f59e0b;
-  --shadow-soft: 0 2px 12px rgba(0, 0, 0, 0.28);
-  --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.36);
+  --good: #30d158;
+  --good-bg: rgba(48, 209, 88, 0.14);
+  --info: #409cff;
+  --info-bg: rgba(10, 132, 255, 0.16);
+  --warn: #ff9f0a;
+  --warn-bg: rgba(255, 159, 10, 0.15);
+  --crit: #ff453a;
+  --crit-bg: rgba(255, 69, 58, 0.16);
+  --purple: #7d7aff;
+  --purple-bg: rgba(94, 92, 230, 0.18);
+  --shadow-soft: 0 1px 3px rgba(0, 0, 0, 0.36), 0 8px 24px rgba(0, 0, 0, 0.34);
+  --shadow-card: 0 4px 12px rgba(0, 0, 0, 0.45), 0 18px 40px rgba(0, 0, 0, 0.5);
+  --nav-track: rgba(255, 255, 255, 0.07);
+  --nav-active-bg: #232734;
+  --nav-active-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
 }
 
 * {
@@ -49,9 +82,46 @@ body,
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family:
-    -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-    "Segoe UI", sans-serif;
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
+}
+
+.ew-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Maitian-inspired ambient twin radial light wash */
+.ew-bgfx {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(65% 48% at 12% -6%, rgba(0, 113, 227, 0.075), transparent 70%),
+    radial-gradient(58% 44% at 94% 0%, rgba(255, 36, 66, 0.055), transparent 70%),
+    var(--bg-canvas);
+}
+
+.dark .ew-bgfx {
+  background:
+    radial-gradient(65% 48% at 12% -6%, rgba(41, 151, 255, 0.12), transparent 70%),
+    radial-gradient(58% 44% at 94% 0%, rgba(255, 45, 85, 0.08), transparent 70%),
+    var(--bg-canvas);
+}
+
+/* Elevated Apple/Maitian floating panel */
+.ew-panel {
+  position: relative;
+  background: var(--bg-surface);
+  border-radius: 20px;
+  box-shadow: var(--shadow-soft), inset 0 0 0 1px var(--border-subtle);
+  transition: box-shadow 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ew-panel:hover {
+  box-shadow: var(--shadow-card), inset 0 0 0 1px var(--border-subtle);
 }
 
 .ew-card {
@@ -60,9 +130,248 @@ body,
   box-shadow: var(--shadow-soft);
 }
 
+/* Segmented Apple Pill Navigation */
+.ew-nav-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--nav-track);
+}
+
+.ew-nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.ew-nav-pill:hover {
+  color: var(--text-primary);
+}
+
+.ew-nav-pill.active {
+  background: var(--nav-active-bg);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--nav-active-shadow);
+}
+
+/* Live System Status Indicator Pills */
+.ew-light {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px var(--border-subtle);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ew-light:hover {
+  color: var(--text-primary);
+}
+
+.ew-light-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--text-muted);
+}
+
+.ew-light.ok .ew-light-dot {
+  background: #30d158;
+  box-shadow: 0 0 0 2px rgba(48, 209, 88, 0.22);
+}
+
+.ew-light.warn .ew-light-dot {
+  background: #ff9f0a;
+}
+
+.ew-light.bad .ew-light-dot {
+  background: #ff3b30;
+}
+
+/* Growth Metric Pill */
+.ew-gpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.ew-gpill b {
+  font-weight: 600;
+  color: var(--good);
+}
+
+.ew-gpill b.neg {
+  color: var(--crit);
+}
+
+/* Brand-Glow Platform Sparkline Card */
+.ew-plat-card {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-surface);
+  border-radius: 18px;
+  box-shadow: var(--shadow-soft), inset 0 0 0 1px var(--border-subtle);
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.28s ease;
+}
+
+.ew-plat-card::after {
+  content: "";
+  position: absolute;
+  right: -28%;
+  top: -42%;
+  width: 86%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--plat-color, #0071e3);
+  opacity: 0.095;
+  filter: blur(34px);
+  pointer-events: none;
+  transition: opacity 0.28s ease;
+}
+
+.dark .ew-plat-card::after {
+  opacity: 0.16;
+}
+
+.ew-plat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card), inset 0 0 0 1px var(--border-strong);
+}
+
+.ew-plat-card:hover::after {
+  opacity: 0.16;
+}
+
+/* Hero Floating 3D Cover Card */
+.ew-hero-cover {
+  transform: perspective(1100px) rotateY(10deg) rotateX(2.5deg);
+  transition: transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+  animation: ew-float 7s ease-in-out infinite;
+}
+
+.ew-hero-cover:hover {
+  transform: perspective(1100px) rotateY(3deg) rotateX(0deg) scale(1.02);
+}
+
+@keyframes ew-float {
+  0%,
+  100% {
+    transform: perspective(1100px) rotateY(10deg) rotateX(2.5deg) translateY(-3px);
+  }
+  50% {
+    transform: perspective(1100px) rotateY(10deg) rotateX(2.5deg) translateY(4px);
+  }
+}
+
+@keyframes ew-bar-rise {
+  from {
+    transform: scaleY(0.18);
+    opacity: 0.45;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ew-svg-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: ew-bar-rise 0.42s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Status Chips */
+.ew-st-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 9px 2px 5px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.ew-st-chip .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.ew-st-chip.published {
+  background: var(--good-bg);
+  color: var(--good);
+}
+.ew-st-chip.published .dot {
+  background: var(--good);
+}
+
+.ew-st-chip.draft_synced,
+.ew-st-chip.synced {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.ew-st-chip.draft_synced .dot,
+.ew-st-chip.synced .dot {
+  background: var(--info);
+}
+
+.ew-st-chip.awaiting_publish,
+.ew-st-chip.ready {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.ew-st-chip.awaiting_publish .dot,
+.ew-st-chip.ready .dot {
+  background: #ff9f0a;
+}
+
+.ew-st-chip.planned,
+.ew-st-chip.draft {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.ew-st-chip.planned .dot,
+.ew-st-chip.draft .dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-muted);
+}
+
+.ew-st-chip.failed {
+  background: var(--crit-bg);
+  color: var(--crit);
+}
+.ew-st-chip.failed .dot {
+  background: var(--crit);
+}
+
+/* Form Controls */
 .ew-input {
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
   color: var(--text-primary);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -84,7 +393,7 @@ body,
 }
 
 .ew-btn-primary:active:not(:disabled) {
-  transform: scale(0.99);
+  transform: scale(0.985);
 }
 
 .ew-btn-primary:disabled {
@@ -103,6 +412,13 @@ body,
   background: var(--bg-hover);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .ew-hero-cover,
+  .ew-svg-bar {
+    animation: none !important;
+  }
+}
+
 /* Refined thin scrollbars */
 ::-webkit-scrollbar {
   width: 7px;
@@ -114,12 +430,12 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(120, 113, 108, 0.28);
+  background: rgba(142, 142, 147, 0.28);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(120, 113, 108, 0.45);
+  background: rgba(142, 142, 147, 0.48);
 }
 
 /* Markdown preview typography */
@@ -181,7 +497,7 @@ body,
   background: var(--accent-soft);
   color: var(--accent);
   font-size: 0.85em;
-  font-family: Consolas, Menlo, monospace;
+  font-family: Consolas, Menlo, Monaco, monospace;
 }
 .ew-prose table {
   width: 100%;

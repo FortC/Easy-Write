@@ -13,14 +13,17 @@ import {
   PLATFORMS,
   pushToWeChatOfficialDraft,
   renderMarkdownToWeChatHtml,
+  sendFeishuCard,
   summarizeNovelChapter,
   WorkspaceStorage,
   type AIProviderPreset,
   type ArticleScreenshot,
+  type ContentScheduleItem,
   type MediaArticle,
   type MediaPlatformVariant,
   type NovelPlatformStyle,
   type PlatformId,
+  type ScheduleStatus,
 } from '@easywrite/core';
 
 interface GlobalOpts {
@@ -217,6 +220,10 @@ program
         'easywrite draft show <id> --platform <platform> --json',
         'easywrite draft push <id> --to csdn,zhihu,oschina,wechat,fanqie,qidian,xiaohongshu,douyin --json',
         'easywrite xhs export <article-id> --json',
+        'easywrite metrics summary --json',
+        'easywrite metrics record --platform <id> --followers <n> --views <n> --engagement <pct> --json',
+        'easywrite schedule list / add --title <t> --date <iso> --platforms csdn,zhihu --json',
+        'easywrite notify feishu [--title <t>] --json',
       ],
       safetyPolicy: '草稿推送仅执行保存草稿动作，绝不自动公开发布，绝不绕过平台人机校验。',
     };
@@ -977,6 +984,122 @@ configCmd
       model: updated.providers[preset].model,
       apiBaseUrl: updated.providers[preset].apiBaseUrl,
     });
+  });
+
+// ===== 11. Metrics, Schedule & Feishu Notification (Maitian-inspired) =====
+const metricsCmd = program.command('metrics').description('数据大屏指标查询与平台数据上报（支持外部 Agent 自动回填）');
+
+metricsCmd
+  .command('summary')
+  .description('获取大屏完整统计、自动洞察与 8 平台快照')
+  .action(() => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const bundle = storage.getDashboardBundle();
+    printResult(opts, 'metrics.summary', storage, bundle, () =>
+      [
+        `累计产出：${bundle.totals.totalWords.toLocaleString()} 字（今日 +${bundle.totals.wordsToday}）`,
+        `全平台粉丝：${bundle.totals.totalFollowers.toLocaleString()}（近 7 天 +${bundle.totals.followers7d}）`,
+        `总曝光：${bundle.totals.totalViews.toLocaleString()} · 平均互动率 ${bundle.totals.avgEngagementPct}%`,
+        ...bundle.insights.map((i) => `  [${i.tag}] ${i.text}`),
+      ].join('\n')
+    );
+  });
+
+metricsCmd
+  .command('record')
+  .description('上报/更新某平台粉丝、曝光与互动率，大屏实时更新')
+  .requiredOption('--platform <platform>', '平台 ID')
+  .option('--followers <n>', '当前粉丝数')
+  .option('--delta-today <n>', '今日涨粉')
+  .option('--delta-7d <n>', '近 7 天涨粉')
+  .option('--views <n>', '总阅读/播放量')
+  .option('--engagement <pct>', '互动率百分比，如 6.5')
+  .action((cmdOpts: Record<string, string>) => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const p = cmdOpts.platform as PlatformId;
+    if (!(p in PLATFORMS)) printError(opts, 'metrics.record', `无效平台：${p}`);
+    const patch: Record<string, number> = {};
+    if (cmdOpts.followers !== undefined) patch.followers = Number(cmdOpts.followers);
+    if (cmdOpts.deltaToday !== undefined) patch.followersDeltaToday = Number(cmdOpts.deltaToday);
+    if (cmdOpts.delta7d !== undefined) patch.followersDelta7d = Number(cmdOpts.delta7d);
+    if (cmdOpts.views !== undefined) patch.totalViews = Number(cmdOpts.views);
+    if (cmdOpts.engagement !== undefined) patch.engagementRatePct = Number(cmdOpts.engagement);
+    const updated = storage.updatePlatformStats(p, patch);
+    printResult(opts, 'metrics.record', storage, updated.find((x) => x.platform === p));
+  });
+
+const scheduleCmd = program.command('schedule').description('内容分发排期日历管理');
+
+scheduleCmd
+  .command('list')
+  .description('列出全部分发排期')
+  .action(() => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const list = storage.listSchedules();
+    printResult(opts, 'schedule.list', storage, list, () =>
+      list.map((s) => `[${s.status}] ${s.scheduledAt.slice(0, 16)}  ${s.title} (${s.platforms.join(',')})`).join('\n')
+    );
+  });
+
+scheduleCmd
+  .command('add')
+  .description('新增一条分发排期到日历')
+  .requiredOption('--title <title>', '排期标题')
+  .requiredOption('--date <iso>', '计划发布时间，如 2026-12-05T18:00:00+08:00')
+  .option('--platforms <list>', '逗号分隔的目标平台', 'csdn,zhihu,wechat')
+  .option('--status <status>', 'planned | awaiting_publish | draft_synced | published', 'planned')
+  .option('--note <note>', '备注', '')
+  .action((cmdOpts: Record<string, string>) => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    const now = new Date().toISOString();
+    const item: ContentScheduleItem = {
+      id: generateId('sch'),
+      title: cmdOpts.title,
+      targetType: 'media_article',
+      targetId: 'manual',
+      platforms: cmdOpts.platforms
+        .split(',')
+        .map((s) => s.trim() as PlatformId)
+        .filter((p) => p in PLATFORMS),
+      scheduledAt: cmdOpts.date,
+      status: (cmdOpts.status as ScheduleStatus) || 'planned',
+      note: cmdOpts.note || '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = storage.saveSchedule(item);
+    printResult(opts, 'schedule.add', storage, saved);
+  });
+
+const notifyCmd = program.command('notify').description('飞书卡片等消息播报');
+notifyCmd
+  .command('feishu')
+  .description('向已配置的飞书群机器人发送数据日报卡片')
+  .option('--title <title>', '卡片标题', 'EasyWrite 易写 · 创作与全平台数据日报')
+  .option('--webhook <url>', '可选覆盖飞书 Webhook 地址')
+  .action(async (cmdOpts: Record<string, string>) => {
+    const opts = program.opts<GlobalOpts>();
+    const storage = getStorage(opts);
+    try {
+      const settings = storage.getSettings();
+      const bundle = storage.getDashboardBundle();
+      const res = await sendFeishuCard({
+        webhookUrl: cmdOpts.webhook || settings.feishuWebhookUrl || '',
+        title: cmdOpts.title,
+        markdownLines: [
+          `**累计产出**：${bundle.totals.totalWords.toLocaleString()} 字（今日 +${bundle.totals.wordsToday}）`,
+          `**全平台粉丝**：${bundle.totals.totalFollowers.toLocaleString()}（近 7 天 +${bundle.totals.followers7d}）`,
+          ...bundle.insights.map((i) => `• **[${i.tag}]** ${i.text}`),
+        ],
+      });
+      printResult(opts, 'notify.feishu', storage, res);
+    } catch (err) {
+      printError(opts, 'notify.feishu', err);
+    }
   });
 
 program.parseAsync(process.argv).catch((err) => {

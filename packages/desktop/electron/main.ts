@@ -7,16 +7,21 @@ import {
   generateNovelBlueprint,
   generateNovelChapterText,
   generatePlatformArticleVariant,
+  PLATFORMS,
+  sendFeishuCard,
   summarizeNovelChapter,
   testAIConnection,
   WorkspaceStorage,
   type AppSettings,
   type ArticleScreenshot,
   type CaptureRouteSpec,
+  type ContentScheduleItem,
   type MediaArticle,
   type NovelPlatformStyle,
   type NovelProject,
   type PlatformId,
+  type PlatformSnapshotMetric,
+  type VariantPerformanceMetrics,
   type XhsSlide,
 } from '@easywrite/core';
 import { LocalAgentBridgeServer } from './bridge-server';
@@ -162,8 +167,53 @@ function registerIpcHandlers(): void {
     license: 'MIT',
   }));
 
-  // ===== Overview & Settings =====
+  // ===== Overview, Big-Screen Analytics, Schedules & Feishu =====
   ipcMain.handle('workspace:overview', () => storage.getOverview());
+  ipcMain.handle('dashboard:bundle', () => storage.getDashboardBundle());
+  ipcMain.handle('schedules:list', () => storage.listSchedules());
+  ipcMain.handle('schedules:save', (_e, item: ContentScheduleItem) => storage.saveSchedule(item));
+  ipcMain.handle('schedules:delete', (_e, id: string) => storage.deleteSchedule(id));
+  ipcMain.handle(
+    'metrics:updatePlatform',
+    (_e, input: { platform: PlatformId; patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>> }) =>
+      storage.updatePlatformStats(input.platform, input.patch)
+  );
+  ipcMain.handle(
+    'metrics:updateVariant',
+    (
+      _e,
+      input: {
+        articleId: string;
+        platform: PlatformId;
+        metrics: VariantPerformanceMetrics;
+        status?: 'draft' | 'ready' | 'synced' | 'published';
+      }
+    ) => storage.updateArticleVariantMetrics(input.articleId, input.platform, input.metrics, input.status)
+  );
+  ipcMain.handle(
+    'feishu:sendCard',
+    async (_e, input?: { title?: string; subtitle?: string; lines?: string[] }) => {
+      const settings = storage.getSettings();
+      const bundle = storage.getDashboardBundle();
+      const defaultLines = [
+        `**累计创作产出**：${bundle.totals.totalWords.toLocaleString()} 字（今日 +${bundle.totals.wordsToday.toLocaleString()} · 近 7 天 +${bundle.totals.words7d.toLocaleString()}）`,
+        `**全平台粉丝**：${bundle.totals.totalFollowers.toLocaleString()}（今日 +${bundle.totals.followersToday} · 近 7 天 +${bundle.totals.followers7d}）`,
+        `**总阅读/曝光**：${bundle.totals.totalViews.toLocaleString()} · 平均互动率 ${bundle.totals.avgEngagementPct}%`,
+        `**草稿同步与排期**：已同步草稿 ${bundle.overview.syncedDraftsCount} 次 · 待发布排期 ${
+          bundle.schedules.filter((s) => s.status === 'planned' || s.status === 'awaiting_publish').length
+        } 期`,
+        '',
+        ...bundle.insights.map((ins) => `• **[${ins.tag}]** ${ins.text}`),
+      ];
+      return sendFeishuCard({
+        webhookUrl: settings.feishuWebhookUrl || '',
+        title: input?.title || 'EasyWrite 易写 · 创作与全平台数据日报',
+        subtitle: input?.subtitle || `覆盖 ${Object.keys(PLATFORMS).length} 大平台`,
+        markdownLines: input?.lines && input.lines.length > 0 ? input.lines : defaultLines,
+        accentColor: 'carmine',
+      });
+    }
+  );
   ipcMain.handle('settings:get', () => storage.getSettings());
   ipcMain.handle('settings:save', (_e, patch: Partial<AppSettings>) => {
     if (patch.workspaceDir && patch.workspaceDir !== storage.workspaceDir) {

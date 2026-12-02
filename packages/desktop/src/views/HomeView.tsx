@@ -1,49 +1,392 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  AlertCircle,
-  ArrowRight,
+  ArrowUpRight,
+  Bell,
   BookOpen,
-  Camera,
-  CheckCircle2,
-  FolderGit2,
-  KeyRound,
-  Layers,
+  CalendarDays,
+  ChevronRight,
+  Edit3,
   Loader2,
+  Maximize2,
+  Minimize2,
   Send,
   Sparkles,
-  Terminal,
+  X,
+  Zap,
 } from 'lucide-react';
-import { PLATFORM_LIST, type MediaArticle, type MediaPlatformVariant, type PlatformId } from '@easywrite/core/shared';
+import {
+  PLATFORM_LIST,
+  PLATFORMS,
+  sumRecordValues,
+  type DailyActivityMetric,
+  type MediaArticle,
+  type MediaPlatformVariant,
+  type NovelProject,
+  type PlatformId,
+  type PlatformSnapshotMetric,
+} from '@easywrite/core/shared';
+import {
+  PlatformGlyph,
+  SCHEDULE_STATUS_META,
+  VARIANT_STATUS_META,
+  formatCompactNum,
+} from '../components/PlatformGlyph';
 import { useAppStore } from '../store/useAppStore';
 
+type HeroSlide =
+  | { kind: 'article'; id: string; badge: string; statusTone: 'ok' | 'wait' | 'warn'; data: MediaArticle }
+  | { kind: 'novel'; id: string; badge: string; statusTone: 'ok' | 'wait' | 'warn'; data: NovelProject };
+
+const STACK_PLATFORMS: PlatformId[] = [
+  'csdn',
+  'zhihu',
+  'wechat',
+  'xiaohongshu',
+  'douyin',
+  'oschina',
+  'fanqie',
+  'qidian',
+];
+
+function getChartPlatformColor(p: PlatformId): string {
+  return p === 'douyin' ? 'var(--plat-douyin)' : PLATFORMS[p].accentColor;
+}
+
+function buildSparklinePoints(
+  platform: PlatformId,
+  dailyMetrics: DailyActivityMetric[],
+  snapshot: PlatformSnapshotMetric
+): number[] {
+  const recent = dailyMetrics.slice(-12);
+  if (recent.length >= 4) {
+    const raw = recent.map((d, idx) => {
+      const v =
+        (d.viewsByPlatform[platform] || 0) +
+        (d.wordsByPlatform[platform] || 0) * 0.35 +
+        (d.followersDeltaByPlatform[platform] || 0) * 18;
+      return v > 0 ? v : Math.max(12, Math.round((snapshot.followers * 0.04 + idx * 7) % 90 + 18));
+    });
+    return raw;
+  }
+  const base = Math.max(20, snapshot.followers * 0.08);
+  return [0.72, 0.85, 0.78, 0.96, 0.9, 1.08, 1.02, 1.18, 1.12, 1.28].map((m) => Math.round(base * m));
+}
+
+function AreaSparkline({ values, color, id }: { values: number[]; color: string; id: string }) {
+  const w = 160;
+  const h = 38;
+  const padY = 4;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(1, max - min);
+  const pts = values.map((v, i) => {
+    const x = values.length <= 1 ? w : (i / (values.length - 1)) * w;
+    const y = h - padY - ((v - min) / span) * (h - padY * 2);
+    return [x, y] as const;
+  });
+
+  // Smooth cubic bezier path
+  let linePath = '';
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y] = pts[i];
+    if (i === 0) {
+      linePath = `M ${x.toFixed(1)} ${y.toFixed(1)}`;
+    } else {
+      const [px, py] = pts[i - 1];
+      const cx = ((px + x) / 2).toFixed(1);
+      linePath += ` C ${cx} ${py.toFixed(1)}, ${cx} ${y.toFixed(1)}, ${x.toFixed(1)} ${y.toFixed(1)}`;
+    }
+  }
+  const areaPath = `${linePath} L ${w} ${h} L 0 ${h} Z`;
+  const last = pts[pts.length - 1] || [w, h / 2];
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-9 w-full overflow-visible">
+      <defs>
+        <linearGradient id={`sp-${id}`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.26" />
+          <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+        </linearGradient>
+      </defs>
+      <path d={areaPath} fill={`url(#sp-${id})`} />
+      <path
+        d={linePath}
+        fill="none"
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx={last[0]} cy={last[1]} r="2.8" fill={color} />
+    </svg>
+  );
+}
+
+function StackedActivityChart({
+  dailyMetrics,
+  mode,
+}: {
+  dailyMetrics: DailyActivityMetric[];
+  mode: 'followers' | 'words';
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const days = dailyMetrics.slice(-14);
+
+  const computed = useMemo(() => {
+    return days.map((d) => {
+      const segments = STACK_PLATFORMS.map((p) => {
+        const val =
+          mode === 'followers'
+            ? (d.followersDeltaByPlatform[p] || 0) * 10 + Math.round((d.viewsByPlatform[p] || 0) / 40)
+            : d.wordsByPlatform[p] || 0;
+        return { platform: p, value: Math.max(0, val), color: getChartPlatformColor(p) };
+      }).filter((s) => s.value > 0);
+      const total = segments.reduce((acc, s) => acc + s.value, 0);
+      const rawFollowers = sumRecordValues(d.followersDeltaByPlatform);
+      const rawViews = sumRecordValues(d.viewsByPlatform);
+      const rawWords = sumRecordValues(d.wordsByPlatform);
+      return {
+        date: d.date,
+        shortDate: d.date.slice(5),
+        milestone: d.milestoneLabel,
+        segments,
+        total,
+        rawFollowers,
+        rawViews,
+        rawWords,
+      };
+    });
+  }, [days, mode]);
+
+  const maxTotal = Math.max(10, ...computed.map((c) => c.total));
+  const chartW = 500;
+  const chartH = 158;
+  const topPad = 24;
+  const bottomPad = 22;
+  const plotH = chartH - topPad - bottomPad;
+  const colW = chartW / Math.max(1, computed.length);
+  const barW = Math.min(20, Math.max(10, colW * 0.56));
+
+  const hovered = hoverIdx !== null ? computed[hoverIdx] : null;
+
+  return (
+    <div className="relative flex flex-1 flex-col justify-end">
+      {/* Interactive Hover Tooltip */}
+      {hovered && (
+        <div className="pointer-events-none absolute right-1 top-0 z-20 rounded-xl bg-[#1d1d1f]/92 px-3 py-2 text-[11px] text-white shadow-lg backdrop-blur-md">
+          <div className="font-semibold">
+            {hovered.date}
+            {hovered.milestone ? ` · ${hovered.milestone}` : ''}
+          </div>
+          <div className="mt-0.5 text-white/80 ew-tabular">
+            {mode === 'followers'
+              ? `净增粉 +${hovered.rawFollowers} · 曝光 ${formatCompactNum(hovered.rawViews)}`
+              : `当日创作 ${hovered.rawWords.toLocaleString()} 字`}
+          </div>
+        </div>
+      )}
+
+      <svg
+        viewBox={`0 0 ${chartW} ${chartH}`}
+        className="h-[164px] w-full select-none overflow-visible"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        {/* Subtle horizontal reference lines */}
+        {[0.25, 0.5, 0.75, 1].map((ratio) => {
+          const y = topPad + plotH * (1 - ratio);
+          return (
+            <line
+              key={ratio}
+              x1={0}
+              x2={chartW}
+              y1={y}
+              y2={y}
+              stroke="var(--border-subtle)"
+              strokeDasharray="3 4"
+              strokeWidth="1"
+            />
+          );
+        })}
+
+        {computed.map((day, i) => {
+          const cx = i * colW + colW / 2;
+          const x = cx - barW / 2;
+          let yCursor = topPad + plotH;
+          const isHovered = hoverIdx === i;
+
+          return (
+            <g
+              key={day.date}
+              onMouseEnter={() => setHoverIdx(i)}
+              className="cursor-pointer"
+            >
+              {/* Invisible full-column hover target */}
+              <rect
+                x={i * colW}
+                y={0}
+                width={colW}
+                height={chartH}
+                fill={isHovered ? 'var(--accent-soft)' : 'transparent'}
+                rx="6"
+              />
+
+              {/* Milestone dashed vertical stem + label pill (Maitian style) */}
+              {day.milestone && (
+                <g>
+                  <line
+                    x1={cx}
+                    x2={cx}
+                    y1={14}
+                    y2={topPad + plotH}
+                    stroke="var(--accent)"
+                    strokeOpacity="0.35"
+                    strokeDasharray="2.5 2.5"
+                    strokeWidth="1"
+                  />
+                  <rect
+                    x={Math.max(2, Math.min(chartW - 76, cx - 36))}
+                    y={1}
+                    width={72}
+                    height={15}
+                    rx={7.5}
+                    fill="var(--info-bg)"
+                  />
+                  <text
+                    x={Math.max(38, Math.min(chartW - 40, cx))}
+                    y={11.5}
+                    textAnchor="middle"
+                    style={{ fontSize: '9px', fontWeight: 600, fill: 'var(--info)' }}
+                  >
+                    {day.milestone.slice(0, 7)}
+                  </text>
+                </g>
+              )}
+
+              {/* Stacked bar segments */}
+              {day.segments.map((seg, sIdx) => {
+                const segH = Math.max(2.5, (seg.value / maxTotal) * plotH);
+                yCursor -= segH;
+                const isTop = sIdx === day.segments.length - 1;
+                return (
+                  <rect
+                    key={seg.platform}
+                    x={x}
+                    y={yCursor}
+                    width={barW}
+                    height={Math.max(2, segH - 0.5)}
+                    rx={isTop ? 3.5 : 1}
+                    fill={seg.color}
+                    fillOpacity={isHovered ? 1 : 0.9}
+                    className="ew-svg-bar"
+                    style={{ animationDelay: `${i * 15}ms` }}
+                  />
+                );
+              })}
+
+              {/* X-axis tick label */}
+              {(i % 2 === 0 || i === computed.length - 1) && (
+                <text
+                  x={cx}
+                  y={chartH - 5}
+                  textAnchor="middle"
+                  style={{
+                    fontSize: '9.5px',
+                    fill: isHovered ? 'var(--text-primary)' : 'var(--text-muted)',
+                    fontWeight: isHovered ? 600 : 400,
+                  }}
+                >
+                  {day.shortDate}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export function HomeView() {
+  const dashboard = useAppStore((s) => s.dashboard);
   const overview = useAppStore((s) => s.overview);
   const settings = useAppStore((s) => s.settings);
   const novels = useAppStore((s) => s.novels);
   const articles = useAppStore((s) => s.articles);
   const accounts = useAppStore((s) => s.accounts);
-  const bridgeInfo = useAppStore((s) => s.bridgeInfo);
+  const pushRecords = useAppStore((s) => s.pushRecords);
+  const kioskMode = useAppStore((s) => s.kioskMode);
+  const setKioskMode = useAppStore((s) => s.setKioskMode);
   const setNav = useAppStore((s) => s.setNav);
   const setActiveNovel = useAppStore((s) => s.setActiveNovel);
   const setActiveArticle = useAppStore((s) => s.setActiveArticle);
   const saveArticle = useAppStore((s) => s.saveArticle);
+  const updatePlatformStats = useAppStore((s) => s.updatePlatformStats);
   const refreshAll = useAppStore((s) => s.refreshAll);
   const notify = useAppStore((s) => s.notify);
 
+  const [heroIdx, setHeroIdx] = useState(0);
+  const [heroCoverDataUrl, setHeroCoverDataUrl] = useState<string | null>(null);
+  const [chartMode, setChartMode] = useState<'followers' | 'words'>('followers');
+  const [quickOpen, setQuickOpen] = useState(false);
   const [quickInput, setQuickInput] = useState('');
   const [quickBusy, setQuickBusy] = useState<'media' | 'novel' | null>(null);
+  const [sendingFeishu, setSendingFeishu] = useState(false);
+  const [editingStat, setEditingStat] = useState<PlatformSnapshotMetric | null>(null);
+  const [savingStat, setSavingStat] = useState(false);
 
-  const activeAiCfg = settings ? settings.providers[settings.activeProvider] : null;
-  const aiReady = Boolean(
-    activeAiCfg &&
-      activeAiCfg.apiBaseUrl &&
-      activeAiCfg.model &&
-      (activeAiCfg.preset === 'ollama' || (activeAiCfg.apiKey && activeAiCfg.apiKey.trim().length > 4))
-  );
+  // Build Hero Carousel slides (latest articles + active novel)
+  const heroSlides = useMemo<HeroSlide[]>(() => {
+    const slides: HeroSlide[] = [];
+    for (const art of articles.slice(0, 2)) {
+      const variants = Object.values(art.variants).filter(Boolean);
+      const synced = variants.filter((v) => v?.status === 'synced' || v?.status === 'published').length;
+      slides.push({
+        kind: 'article',
+        id: art.id,
+        badge: art.title.slice(0, 10),
+        statusTone: synced >= 3 ? 'ok' : synced > 0 ? 'wait' : 'warn',
+        data: art,
+      });
+    }
+    if (novels[0]) {
+      slides.push({
+        kind: 'novel',
+        id: novels[0].id,
+        badge: `《${novels[0].title.slice(0, 8)}》`,
+        statusTone: 'ok',
+        data: novels[0],
+      });
+    }
+    return slides;
+  }, [articles, novels]);
 
-  const connectedCount = accounts.filter(
-    (a) => a.status === 'connected' || a.status === 'api_configured'
-  ).length;
+  const currentHero = heroSlides[heroIdx % Math.max(1, heroSlides.length)] || null;
+
+  // Load actual screenshot data URL for the Hero cover if available
+  useEffect(() => {
+    let active = true;
+    if (currentHero?.kind === 'article' && currentHero.data.screenshots.length > 0) {
+      const shot = currentHero.data.screenshots[0];
+      const imgPath = shot.styledPath || shot.rawPath;
+      if (imgPath) {
+        window.easywrite
+          .readImageAsDataUrl(imgPath)
+          .then((url) => {
+            if (active && url) setHeroCoverDataUrl(url);
+          })
+          .catch(() => {
+            if (active) setHeroCoverDataUrl(null);
+          });
+        return () => {
+          active = false;
+        };
+      }
+    }
+    setHeroCoverDataUrl(null);
+    return () => {
+      active = false;
+    };
+  }, [currentHero?.id, currentHero?.kind]);
 
   const handleQuickCreateMedia = async () => {
     const raw = quickInput.trim();
@@ -94,6 +437,7 @@ export function HomeView() {
       const saved = await saveArticle(article);
       setActiveArticle(saved.id);
       setQuickInput('');
+      setQuickOpen(false);
       setNav('media');
       notify('已一次性生成 6 大自媒体平台草稿并归档，可直接微调并一键推送！', 'success');
     } catch (err) {
@@ -119,6 +463,7 @@ export function HomeView() {
       await refreshAll();
       setActiveNovel(res.novel.id, res.novel.chapters[0]?.id);
       setQuickInput('');
+      setQuickOpen(false);
       setNav('novel');
       notify(`已构建《${res.novel.title}》世界观、角色库与开篇大纲！`, 'success');
     } catch (err) {
@@ -128,397 +473,944 @@ export function HomeView() {
     }
   };
 
-  const stats = [
-    {
-      label: '网文累计字数',
-      value: (overview?.totalNovelWords ?? 0).toLocaleString(),
-      sub: `${overview?.novelsCount ?? 0} 部作品 · ${overview?.chaptersCount ?? 0} 章节`,
-      icon: BookOpen,
-      tone: 'text-orange-600 bg-orange-500/10',
-    },
-    {
-      label: '自媒体矩阵稿件',
-      value: String(overview?.articlesCount ?? 0),
-      sub: '覆盖 CSDN / 开源中国 / 知乎 / 公众号 / 小红书 / 抖音',
-      icon: Layers,
-      tone: 'text-indigo-600 bg-indigo-500/10',
-    },
-    {
-      label: '项目解析与截图',
-      value: `${overview?.projectsCount ?? 0} / ${overview?.screenshotsCount ?? 0}`,
-      sub: 'GitHub 与本地项目一键仿真配图',
-      icon: Camera,
-      tone: 'text-emerald-600 bg-emerald-500/10',
-    },
-    {
-      label: '平台草稿同步',
-      value: `${connectedCount} / 8`,
-      sub: `累计成功落入草稿箱 ${overview?.syncedDraftsCount ?? 0} 次`,
-      icon: Send,
-      tone: 'text-sky-600 bg-sky-500/10',
-    },
-  ];
+  const handlePushFeishu = async () => {
+    setSendingFeishu(true);
+    try {
+      const res = await window.easywrite.sendFeishuDailyCard();
+      notify(res.message, res.ok ? 'success' : 'warning');
+      if (!res.ok && res.message.includes('Webhook')) {
+        setNav('settings');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '飞书推送失败', 'error');
+    } finally {
+      setSendingFeishu(false);
+    }
+  };
 
-  const quickActions = [
-    {
-      title: '开一本长篇网文（番茄 / 起点）',
-      desc: 'AI 搭建完整世界观、角色档案、伏笔与分卷大纲，按章节带着记忆连续推进。',
-      badge: '小说工坊',
-      accent: 'from-orange-500/15 to-amber-500/5 border-orange-500/20',
-      icon: BookOpen,
-      onClick: () => setNav('novel'),
-    },
-    {
-      title: '导入 GitHub / 本地项目仿真截图',
-      desc: '自动读懂项目架构并一键启动运行，批量截取带 macOS 窗口框的演示图文。',
-      badge: '截图室',
-      accent: 'from-emerald-500/15 to-teal-500/5 border-emerald-500/20',
-      icon: FolderGit2,
-      onClick: () => setNav('studio'),
-    },
-    {
-      title: '一段灵感生成 6 大平台爆款稿',
-      desc: '支持快捷键排版与 Ctrl+V 直接粘贴截图，CSDN/知乎同步自动传官方图床。',
-      badge: '自媒体矩阵',
-      accent: 'from-indigo-500/15 to-violet-500/5 border-indigo-500/20',
-      icon: Sparkles,
-      onClick: () => setNav('media'),
-    },
-    {
-      title: '本地存档一键多发 & Agent CLI',
-      desc: '所有草稿永久归档本地，一键推送至已选平台草稿箱，支持外部 Agent 调用。',
-      badge: '草稿箱与 CLI',
-      accent: 'from-sky-500/15 to-blue-500/5 border-sky-500/20',
-      icon: Terminal,
-      onClick: () => setNav('hub'),
-    },
-  ];
+  const handleSaveStatModal = async () => {
+    if (!editingStat) return;
+    setSavingStat(true);
+    try {
+      await updatePlatformStats(editingStat.platform, {
+        followers: Number(editingStat.followers) || 0,
+        followersDeltaToday: Number(editingStat.followersDeltaToday) || 0,
+        followersDelta7d: Number(editingStat.followersDelta7d) || 0,
+        totalViews: Number(editingStat.totalViews) || 0,
+        engagementRatePct: Number(editingStat.engagementRatePct) || 0,
+      });
+      notify(`已更新 ${PLATFORMS[editingStat.platform].name} 数据快照`, 'success');
+      setEditingStat(null);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存失败', 'error');
+    } finally {
+      setSavingStat(false);
+    }
+  };
+
+  const totals = dashboard?.totals ?? {
+    totalWords: overview?.totalNovelWords ?? 0,
+    wordsToday: 0,
+    words7d: 0,
+    words30d: 0,
+    totalFollowers: 0,
+    followersToday: 0,
+    followers7d: 0,
+    totalViews: 0,
+    avgEngagementPct: 0,
+  };
+  const platformSnapshots = dashboard?.platformSnapshots ?? [];
+  const dailyMetrics = dashboard?.dailyMetrics ?? [];
+  const insights = dashboard?.insights ?? [];
+  const schedules = dashboard?.schedules ?? [];
+
+  // Composition bar across platforms
+  const composition = useMemo(() => {
+    const sorted = [...platformSnapshots]
+      .filter((s) => s.followers > 0)
+      .sort((a, b) => b.followers - a.followers);
+    const total = Math.max(1, sorted.reduce((acc, s) => acc + s.followers, 0));
+    return sorted.map((s) => ({
+      platform: s.platform,
+      name: PLATFORMS[s.platform].shortName,
+      color: getChartPlatformColor(s.platform),
+      followers: s.followers,
+      pct: Math.max(3, Math.round((s.followers / total) * 100)),
+    }));
+  }, [platformSnapshots]);
+
+  const connectedCount = accounts.filter(
+    (a) => a.status === 'connected' || a.status === 'api_configured'
+  ).length;
+
+  // Ticker info
+  const latestPush = pushRecords[0];
+  const nextSchedule = schedules.find(
+    (s) => s.status === 'planned' || s.status === 'awaiting_publish' || s.status === 'draft_synced'
+  );
+
+  // Hero derived KPIs
+  const heroArticleMetrics = useMemo(() => {
+    if (!currentHero || currentHero.kind !== 'article') return null;
+    const art = currentHero.data;
+    const variants = Object.values(art.variants).filter(Boolean) as MediaPlatformVariant[];
+    const totalWords =
+      variants.reduce((acc, v) => acc + (v.content?.length || 0), 0) || art.baseContent.length;
+    const syncedCount = variants.filter(
+      (v) => v.status === 'synced' || v.status === 'published' || Boolean(v.lastSyncedAt)
+    ).length;
+    const views = variants.reduce((acc, v) => acc + (v.metrics?.views || 0), 0);
+    const interactions = variants.reduce(
+      (acc, v) =>
+        acc +
+        (v.metrics?.likes || 0) +
+        (v.metrics?.comments || 0) +
+        (v.metrics?.favorites || 0) +
+        (v.metrics?.shares || 0),
+      0
+    );
+    return { variants, totalWords, syncedCount, views, interactions };
+  }, [currentHero]);
+
+  const heroNovelMetrics = useMemo(() => {
+    if (!currentHero || currentHero.kind !== 'novel') return null;
+    const novel = currentHero.data;
+    const words = novel.chapters.reduce((acc, c) => acc + (c.wordCount || 0), 0);
+    const targetTotal = Math.max(10000, novel.chapters.length * 3000);
+    const pct = Math.min(100, Math.round((words / targetTotal) * 100));
+    return { novel, words, pct };
+  }, [currentHero]);
+
+  const insightTagStyle = (tone: 'info' | 'good' | 'purple' | 'warn') => {
+    if (tone === 'good') return 'bg-[var(--good-bg)] text-[var(--good)]';
+    if (tone === 'purple') return 'bg-[var(--purple-bg)] text-[var(--purple)]';
+    if (tone === 'warn') return 'bg-[var(--warn-bg)] text-[var(--warn)]';
+    return 'bg-[var(--info-bg)] text-[var(--info)]';
+  };
 
   return (
-    <div className="h-full overflow-y-auto px-8 py-7">
-      <div className="mx-auto max-w-6xl space-y-6">
-        {/* Hero Header + Instant 1-Line Creation Input */}
-        <div className="ew-card relative overflow-hidden rounded-2xl p-6">
-          <div className="pointer-events-none absolute -right-12 -top-12 h-48 w-48 rounded-full bg-emerald-500/10 blur-3xl" />
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="inline-flex items-center gap-2 rounded-full bg-emerald-500/12 px-3 py-1 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                EasyWrite 易写 · 综合 AI 创作与多平台草稿工作台
-              </div>
-              <h1 className="text-2xl font-bold tracking-tight">输入一句话灵感或 GitHub 地址，立即开始创作</h1>
-            </div>
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs">
-              <div className="text-[var(--text-muted)]">本地 Agent Bridge</div>
-              <div className="mt-0.5 flex items-center gap-1.5 font-mono font-semibold text-emerald-600">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                127.0.0.1:{bridgeInfo?.port || 18932}
-              </div>
-            </div>
-          </div>
-
-          {/* Instant 1-Line Creator Bar */}
-          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+    <div className="h-full overflow-y-auto px-5 pb-5 pt-2">
+      <div className="mx-auto flex min-h-full max-w-[1680px] flex-col gap-4">
+        {/* Optional Collapsible Instant 1-Line Creator Drawer */}
+        {quickOpen && (
+          <div className="ew-panel flex flex-wrap items-center gap-2.5 px-5 py-3.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent)]">
+              <Zap className="h-3.5 w-3.5" />
+              一句话秒开创作
+            </span>
             <input
+              autoFocus
               value={quickInput}
               onChange={(e) => setQuickInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !quickBusy) void handleQuickCreateMedia();
+                if (e.key === 'Escape') setQuickOpen(false);
               }}
-              placeholder="输入文章主题、小说脑洞，或直接粘贴 GitHub 仓库地址（如 https://github.com/owner/repo）..."
-              className="ew-input min-w-[280px] flex-1 rounded-xl px-4 py-3 text-sm"
+              placeholder="输入灵感主题、小说脑洞，或粘贴 GitHub 仓库地址（如 https://github.com/owner/repo）..."
+              className="ew-input min-w-[260px] flex-1 rounded-xl px-3.5 py-2 text-xs"
             />
             <button
               disabled={quickBusy !== null}
               onClick={() => void handleQuickCreateMedia()}
-              className="ew-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-3 text-xs font-semibold"
+              className="ew-btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
             >
               {quickBusy === 'media' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Sparkles className="h-4 w-4" />
+                <Sparkles className="h-3.5 w-3.5" />
               )}
-              {quickBusy === 'media' ? '正在生成 6 平台...' : '秒写 6 平台自媒体'}
+              {quickBusy === 'media' ? '生成 6 平台中...' : '秒写 6 平台自媒体'}
             </button>
             <button
               disabled={quickBusy !== null}
               onClick={() => void handleQuickCreateNovel()}
-              className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-xl px-4 py-3 text-xs font-semibold"
+              className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold"
             >
               {quickBusy === 'novel' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <BookOpen className="h-4 w-4 text-orange-500" />
+                <BookOpen className="h-3.5 w-3.5 text-orange-500" />
               )}
-              {quickBusy === 'novel' ? '正在构建世界观...' : '秒开网文架构'}
+              {quickBusy === 'novel' ? '构建世界观中...' : '秒开网文架构'}
+            </button>
+            <button
+              onClick={() => setQuickOpen(false)}
+              className="rounded-full p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
             </button>
           </div>
-        </div>
+        )}
 
-        {/* 3-Step Readiness Checklist (Guides First-Time Users Effortlessly) */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <button
-            onClick={() => setNav('settings')}
-            className={`ew-card flex items-center justify-between rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--accent)]/40 ${
-              !aiReady ? 'border-amber-500/35' : ''
-            }`}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                  aiReady ? 'bg-emerald-500/12 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
-                }`}
-              >
-                {aiReady ? <CheckCircle2 className="h-4 w-4" /> : <KeyRound className="h-4 w-4" />}
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-bold">第 1 步：AI 大模型配置</div>
-                <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                  {aiReady
-                    ? `已就绪：${activeAiCfg?.name} (${activeAiCfg?.model})`
-                    : '未填 Key（当前离线模板），点此填入即可满血写作'}
-                </div>
-              </div>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-          </button>
+        {/* ==================== ROW 1: HERO SPOTLIGHT + TREND STACKED CHART + AUTO INSIGHTS ==================== */}
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.48fr)_minmax(0,1.12fr)_minmax(0,0.88fr)]">
+          {/* COL 1: HERO SPOTLIGHT CARD */}
+          <section className="ew-panel relative flex flex-col overflow-hidden p-5 sm:flex-row sm:gap-5">
+            {/* Soft Ambient Backdrop */}
+            <div
+              className="pointer-events-none absolute -left-16 -top-16 h-64 w-64 rounded-full opacity-20 blur-3xl"
+              style={{
+                background:
+                  currentHero?.kind === 'novel'
+                    ? 'linear-gradient(135deg, #ff5e3a, #c8252c)'
+                    : 'linear-gradient(135deg, #0071e3, #ff2442)',
+              }}
+            />
 
-          <button
-            onClick={() => setNav('hub')}
-            className="ew-card flex items-center justify-between rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--accent)]/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                  connectedCount > 0
-                    ? 'bg-emerald-500/12 text-emerald-600'
-                    : 'bg-sky-500/12 text-sky-600'
-                }`}
-              >
-                {connectedCount > 0 ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-bold">第 2 步：平台草稿箱授权</div>
-                <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                  {connectedCount > 0
-                    ? `已连接 ${connectedCount} / 8 个平台，随时一键存草稿`
-                    : '安全扫码登录 CSDN / 知乎 / 公众号 / 番茄等'}
-                </div>
-              </div>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-          </button>
-
-          <button
-            onClick={() => setNav('hub')}
-            className="ew-card flex items-center justify-between rounded-2xl px-4 py-3.5 text-left transition hover:border-[var(--accent)]/40"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600">
-                <Send className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-bold">第 3 步：本地存档 & 一键多发</div>
-                <div className="mt-0.5 truncate text-[11px] text-[var(--text-secondary)]">
-                  现有 {articles.length} 篇稿件 + {overview?.chaptersCount ?? 0} 章小说，一键同步
-                </div>
-              </div>
-            </div>
-            <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-          </button>
-        </div>
-
-        {/* KPI Strip */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {stats.map((s) => {
-            const Icon = s.icon;
-            return (
-              <div key={s.label} className="ew-card rounded-2xl p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-[var(--text-muted)]">{s.label}</span>
-                  <span className={`rounded-lg p-2 ${s.tone}`}>
-                    <Icon className="h-4 w-4" />
-                  </span>
-                </div>
-                <div className="mt-2.5 text-2xl font-bold tracking-tight">{s.value}</div>
-                <div className="mt-1 truncate text-xs text-[var(--text-secondary)]">{s.sub}</div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* 4 Quick Workflow Cards */}
-        <div>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-[var(--text-secondary)]">核心创作工坊</h2>
-            <span className="text-xs text-[var(--text-muted)]">
-              快捷键：Ctrl + K 命令面板 · Ctrl + S 即时存档 · 编辑器支持 Ctrl + V 直接粘贴截图
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {quickActions.map((act) => {
-              const Icon = act.icon;
-              return (
-                <button
-                  key={act.title}
-                  onClick={act.onClick}
-                  className={`group flex flex-col justify-between rounded-2xl border bg-gradient-to-br p-5 text-left transition hover:-translate-y-0.5 hover:shadow-md ${act.accent}`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-2.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] shadow-xs">
-                        <Icon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                        {act.badge}
-                      </span>
-                      <ArrowRight className="h-4 w-4 text-[var(--text-muted)] transition group-hover:translate-x-1 group-hover:text-[var(--accent)]" />
-                    </div>
-                    <h3 className="mt-3 text-base font-bold text-[var(--text-primary)]">{act.title}</h3>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      {act.desc}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Recent Novels & Recent Media */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div className="ew-card rounded-2xl p-5">
-            <div className="mb-3.5 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-sm font-bold">
-                <BookOpen className="h-4 w-4 text-orange-500" />
-                最近连载小说
-              </h2>
-              <button
-                onClick={() => setNav('novel')}
-                className="text-xs font-medium text-[var(--accent)] hover:underline"
-              >
-                进入小说工坊 →
-              </button>
-            </div>
-            <div className="space-y-2.5">
-              {novels.slice(0, 4).map((novel) => {
-                const words = novel.chapters.reduce((s, c) => s + (c.wordCount || 0), 0);
-                return (
-                  <button
-                    key={novel.id}
-                    onClick={() => {
-                      setActiveNovel(novel.id);
-                      setNav('novel');
+            {/* Left 3D Cover Stage */}
+            <div className="relative flex shrink-0 items-center justify-center py-2 sm:w-[196px]">
+              <div className="ew-hero-cover relative aspect-[3/4] w-[166px] overflow-hidden rounded-2xl shadow-2xl ring-1 ring-black/10 dark:ring-white/15">
+                {heroCoverDataUrl ? (
+                  <img
+                    src={heroCoverDataUrl}
+                    alt={currentHero?.data.title || 'cover'}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div
+                    className="flex h-full w-full flex-col justify-between p-4 text-white"
+                    style={{
+                      background:
+                        currentHero?.kind === 'novel'
+                          ? 'linear-gradient(155deg, #271a16 0%, #8c2d19 52%, #e05a2b 100%)'
+                          : 'linear-gradient(155deg, #0f172a 0%, #1d4ed8 52%, #e11d48 100%)',
                     }}
-                    className="flex w-full items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-left transition hover:border-[var(--accent)]/40"
                   >
-                    <div className="min-w-0 pr-3">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-semibold">《{novel.title}》</span>
-                        <span className="rounded bg-orange-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-orange-600">
-                          {novel.targetPlatform === 'fanqie' ? '番茄' : novel.targetPlatform === 'qidian' ? '起点' : '通用'}
+                    <div className="flex items-center justify-between">
+                      <span className="rounded-full bg-white/18 px-2 py-0.5 text-[10px] font-semibold backdrop-blur-sm">
+                        {currentHero?.kind === 'novel' ? '长篇连载' : '多平台矩阵'}
+                      </span>
+                      <span className="text-[10px] font-mono opacity-75">EW</span>
+                    </div>
+                    <div>
+                      <div className="line-clamp-3 text-sm font-bold leading-snug tracking-tight">
+                        {currentHero?.data.title || 'EasyWrite 创作中控'}
+                      </div>
+                      <div className="mt-2 h-0.5 w-8 rounded-full bg-white/60" />
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(currentHero?.kind === 'novel'
+                        ? (['fanqie', 'qidian'] as PlatformId[])
+                        : (['csdn', 'zhihu', 'wechat', 'xiaohongshu'] as PlatformId[])
+                      ).map((pid) => (
+                        <PlatformGlyph key={pid} platform={pid} size={16} />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {/* Subtle glass glare */}
+                <div
+                  className="pointer-events-none absolute inset-0"
+                  style={{
+                    background:
+                      'linear-gradient(115deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.04) 34%, transparent 54%)',
+                  }}
+                />
+              </div>
+
+              {/* Floating Pill A (Top-left) */}
+              <div className="absolute left-1 top-6 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white shadow-lg">
+                {currentHero?.kind === 'novel' ? '连载中' : '最新稿件'}
+              </div>
+
+              {/* Floating Pill B (Bottom-right) */}
+              <div className="absolute bottom-6 right-1 inline-flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#1d1d1f] shadow-lg ring-1 ring-black/5 backdrop-blur-md dark:bg-[#1e222e]/95 dark:text-white dark:ring-white/15">
+                <span className="h-2 w-2 rounded-full bg-[#30d158]" />
+                {currentHero?.kind === 'article' && heroArticleMetrics
+                  ? `${heroArticleMetrics.syncedCount}/${Math.max(1, heroArticleMetrics.variants.length)} 已同步`
+                  : currentHero?.kind === 'novel'
+                    ? `${currentHero.data.chapters.length} 章节`
+                    : '就绪'}
+              </div>
+            </div>
+
+            {/* Right Spotlight Info */}
+            <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+              {/* Carousel Switcher Pills (Maitian .ctabs style) */}
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold tracking-wider text-[var(--accent)]">
+                  {currentHero?.kind === 'novel' ? '网文连载进度追踪' : '重点内容分发追踪'}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {heroSlides.map((s, idx) => {
+                    const active = idx === heroIdx % Math.max(1, heroSlides.length);
+                    return (
+                      <button
+                        key={s.id}
+                        onClick={() => setHeroIdx(idx)}
+                        className={`inline-flex max-w-[125px] items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-medium transition ${
+                          active
+                            ? 'bg-[var(--text-primary)] text-[var(--bg-surface)] shadow-xs'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            s.statusTone === 'ok'
+                              ? 'bg-[#30d158]'
+                              : s.statusTone === 'wait'
+                                ? 'bg-[#0a84ff]'
+                                : 'bg-[#ff9f0a]'
+                          }`}
+                        />
+                        <span className="truncate">{s.badge}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Title + Action */}
+              <div className="flex items-start justify-between gap-2">
+                <h2 className="line-clamp-2 text-[20px] font-semibold leading-snug tracking-tight text-[var(--text-primary)]">
+                  {currentHero?.data.title || '开始你的第一篇全平台爆款'}
+                </h2>
+                <button
+                  onClick={() => {
+                    if (currentHero?.kind === 'article') {
+                      setActiveArticle(currentHero.data.id);
+                      setNav('media');
+                    } else if (currentHero?.kind === 'novel') {
+                      setActiveNovel(currentHero.data.id);
+                      setNav('novel');
+                    } else {
+                      setQuickOpen(true);
+                    }
+                  }}
+                  className="ew-btn-subtle inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold"
+                >
+                  进入编辑
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              {/* Metadata Pill */}
+              <div className="mt-1.5 inline-flex w-fit items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+                {currentHero?.kind === 'article' ? (
+                  <>
+                    <span>更新于 {currentHero.data.updatedAt.slice(5, 16).replace('T', ' ')}</span>
+                    <span>·</span>
+                    <span>{currentHero.data.screenshots.length} 张仿真配图</span>
+                  </>
+                ) : currentHero?.kind === 'novel' ? (
+                  <>
+                    <span>{currentHero.data.genre}</span>
+                    <span>·</span>
+                    <span>
+                      {currentHero.data.worldRules.length} 条设定 · {currentHero.data.characters.length} 角色
+                    </span>
+                  </>
+                ) : (
+                  <span>点击下方“一句话速写”即可秒开 6 平台稿件或网文</span>
+                )}
+              </div>
+
+              {/* Platform Status Chips Row */}
+              {currentHero?.kind === 'article' && heroArticleMetrics && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {heroArticleMetrics.variants.slice(0, 6).map((v) => {
+                    const st = VARIANT_STATUS_META[v.status] || VARIANT_STATUS_META.draft;
+                    return (
+                      <button
+                        key={v.platform}
+                        onClick={() => {
+                          setActiveArticle(currentHero.data.id);
+                          setNav('media');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] py-1 pl-1.5 pr-2.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                      >
+                        <PlatformGlyph platform={v.platform} size={17} />
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {PLATFORMS[v.platform].shortName}
+                        </span>
+                        <span
+                          className={
+                            v.status === 'published'
+                              ? 'text-[var(--good)]'
+                              : v.status === 'synced'
+                                ? 'text-[var(--info)]'
+                                : 'text-[var(--warn)]'
+                          }
+                        >
+                          {v.metrics?.views ? formatCompactNum(v.metrics.views) : st.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {currentHero?.kind === 'novel' && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {(['fanqie', 'qidian'] as PlatformId[]).map((pid) => (
+                    <button
+                      key={pid}
+                      onClick={() => {
+                        setActiveNovel(currentHero.data.id);
+                        setNav('novel');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-subtle)] py-1 pl-1.5 pr-2.5 text-[11px] transition hover:bg-[var(--bg-hover)]"
+                    >
+                      <PlatformGlyph platform={pid} size={17} />
+                      <span className="font-semibold">{PLATFORMS[pid].name}</span>
+                      <span className="text-[var(--info)]">
+                        {currentHero.data.targetPlatform === pid ? '主发平台' : '多发适配'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* 3 Big Tabular KPI Numbers */}
+              <div className="mt-auto grid grid-cols-3 gap-3 pt-4">
+                {currentHero?.kind === 'article' && heroArticleMetrics ? (
+                  <>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {heroArticleMetrics.views > 0
+                          ? formatCompactNum(heroArticleMetrics.views)
+                          : formatCompactNum(heroArticleMetrics.totalWords)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                        {heroArticleMetrics.views > 0 ? '全平台累计阅读' : '全平台改写总字数'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {heroArticleMetrics.interactions > 0
+                          ? formatCompactNum(heroArticleMetrics.interactions)
+                          : `${heroArticleMetrics.variants.length}`}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                        {heroArticleMetrics.interactions > 0 ? '赞评藏转合计' : '已生成平台版本'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {heroArticleMetrics.syncedCount}
+                        <span className="text-sm font-normal text-[var(--text-muted)]">
+                          /{Math.max(1, heroArticleMetrics.variants.length)}
                         </span>
                       </div>
-                      <div className="mt-1 truncate text-xs text-[var(--text-muted)]">
-                        {novel.worldRules.length} 条世界观 · {novel.characters.length} 角色 · {novel.chapters.length} 章 · {words.toLocaleString()} 字
-                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">草稿箱已同步</div>
                     </div>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+                  </>
+                ) : heroNovelMetrics ? (
+                  <>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {formatCompactNum(heroNovelMetrics.words)}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">连载累计字数</div>
+                    </div>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {heroNovelMetrics.novel.chapters.length}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">已建章节数</div>
+                    </div>
+                    <div>
+                      <div className="text-[26px] font-semibold leading-none tracking-tight ew-tabular">
+                        {heroNovelMetrics.novel.foreshadowings.filter((f) => f.status === 'open').length}
+                      </div>
+                      <div className="mt-1 text-[11px] text-[var(--text-secondary)]">待回收伏笔</div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
 
-          <div className="ew-card rounded-2xl p-5">
-            <div className="mb-3.5 flex items-center justify-between">
-              <h2 className="flex items-center gap-2 text-sm font-bold">
-                <Sparkles className="h-4 w-4 text-indigo-500" />
-                最近自媒体多平台存档
-              </h2>
+              {/* Progress Comparison Bar + Quick Action */}
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                  <span>
+                    {currentHero?.kind === 'article' && heroArticleMetrics
+                      ? `矩阵分发完成度 ${Math.round(
+                          (heroArticleMetrics.syncedCount /
+                            Math.max(1, heroArticleMetrics.variants.length)) *
+                            100
+                        )}%`
+                      : heroNovelMetrics
+                        ? `本卷字数推进 ${heroNovelMetrics.pct}%`
+                        : '工作台就绪'}
+                  </span>
+                  <button
+                    onClick={() => setQuickOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    <Zap className="h-3 w-3" />
+                    一句话秒写 6 平台 / 网文
+                  </button>
+                </div>
+                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--accent)] transition-all duration-500"
+                    style={{
+                      width: `${
+                        currentHero?.kind === 'article' && heroArticleMetrics
+                          ? Math.max(
+                              12,
+                              Math.round(
+                                (heroArticleMetrics.syncedCount /
+                                  Math.max(1, heroArticleMetrics.variants.length)) *
+                                  100
+                              )
+                            )
+                          : heroNovelMetrics
+                            ? Math.max(12, heroNovelMetrics.pct)
+                            : 20
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* COL 2: GIANT METRIC + MULTI-PLATFORM STACKED BAR CHART */}
+          <section className="ew-panel flex flex-col p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[15px] font-semibold">
+                {chartMode === 'followers' ? '全平台粉丝与曝光趋势' : '全平台创作字数产出'}
+              </h3>
+              <div className="ew-nav-track">
+                <button
+                  onClick={() => setChartMode('followers')}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                    chartMode === 'followers'
+                      ? 'bg-[var(--nav-active-bg)] font-semibold text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  粉丝曝光
+                </button>
+                <button
+                  onClick={() => setChartMode('words')}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                    chartMode === 'words'
+                      ? 'bg-[var(--nav-active-bg)] font-semibold text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)]'
+                  }`}
+                >
+                  创作字数
+                </button>
+              </div>
+            </div>
+
+            {/* Giant Hero Number + 3 Growth Pills */}
+            <div className="mt-2.5 flex flex-wrap items-end gap-3">
+              <div className="text-[42px] font-semibold leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
+                {chartMode === 'followers'
+                  ? totals.totalFollowers.toLocaleString()
+                  : totals.totalWords.toLocaleString()}
+              </div>
+              <div className="flex flex-wrap gap-1.5 pb-1">
+                {chartMode === 'followers' ? (
+                  <>
+                    <span className="ew-gpill">
+                      今日<b>+{totals.followersToday}</b>
+                    </span>
+                    <span className="ew-gpill">
+                      近 7 天<b>+{totals.followers7d}</b>
+                    </span>
+                    <span className="ew-gpill">
+                      曝光<b>{formatCompactNum(totals.totalViews)}</b>
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="ew-gpill">
+                      今日<b>+{totals.wordsToday.toLocaleString()}</b>
+                    </span>
+                    <span className="ew-gpill">
+                      近 7 天<b>+{formatCompactNum(totals.words7d)}</b>
+                    </span>
+                    <span className="ew-gpill">
+                      近 30 天<b>+{formatCompactNum(totals.words30d)}</b>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Platform Share Composition Bar (Maitian .comp-bar) */}
+            {composition.length > 0 && (
+              <div className="mt-3">
+                <div className="flex h-2.5 w-full gap-0.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                  {composition.map((c) => (
+                    <div
+                      key={c.platform}
+                      title={`${c.name}: ${c.followers.toLocaleString()} (${c.pct}%)`}
+                      style={{ width: `${c.pct}%`, backgroundColor: c.color }}
+                      className="h-full first:rounded-l-full last:rounded-r-full"
+                    />
+                  ))}
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+                  {composition.slice(0, 6).map((c) => (
+                    <span key={c.platform} className="inline-flex items-center gap-1">
+                      <span
+                        className="h-2 w-2 rounded-[3px]"
+                        style={{ backgroundColor: c.color }}
+                      />
+                      <span>{c.name}</span>
+                      <b className="font-semibold text-[var(--text-primary)] ew-tabular">
+                        {formatCompactNum(c.followers)}
+                      </b>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 14-Day Multi-Platform Stacked Vertical Bar Chart */}
+            <div className="mt-2 flex-1">
+              <StackedActivityChart dailyMetrics={dailyMetrics} mode={chartMode} />
+            </div>
+          </section>
+
+          {/* COL 3: RULE-BASED AUTO INSIGHTS (Maitian "数据分析 · 按规则自动算") */}
+          <section className="ew-panel flex flex-col p-5">
+            <div className="mb-3 flex items-baseline justify-between">
+              <h3 className="text-[15px] font-semibold">数据分析</h3>
+              <span className="text-[11.5px] text-[var(--text-muted)]">按规则自动算</span>
+            </div>
+
+            <div className="flex flex-1 flex-col gap-2.5">
+              {insights.map((ins) => (
+                <div
+                  key={ins.id}
+                  className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-2xl bg-[var(--bg-subtle)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+                >
+                  <span
+                    className={`mt-0.5 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${insightTagStyle(
+                      ins.tone
+                    )}`}
+                  >
+                    {ins.tag}
+                  </span>
+                  <div className="min-w-0">
+                    <span className="text-[var(--text-primary)]">{ins.text}</span>
+                    {ins.highlight && (
+                      <span className="ml-1.5 inline-block font-semibold text-[var(--accent)]">
+                        · {ins.highlight}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-3 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px]">
               <button
-                onClick={() => setNav('media')}
-                className="text-xs font-medium text-[var(--accent)] hover:underline"
+                onClick={() => setNav('calendar')}
+                className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline"
               >
-                进入自媒体工坊 →
+                <CalendarDays className="h-3.5 w-3.5" />
+                排期日历与单篇复盘
+              </button>
+              <button
+                onClick={() => setNav('hub')}
+                className="inline-flex items-center gap-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                一键存草稿
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="space-y-2.5">
-              {articles.slice(0, 4).map((art) => {
-                const variantKeys = Object.keys(art.variants);
-                const syncedCount = Object.values(art.variants).filter(
-                  (v) => v?.status === 'synced' || Boolean(v?.lastSyncedAt)
-                ).length;
-                return (
-                  <button
-                    key={art.id}
-                    onClick={() => {
-                      setActiveArticle(art.id);
-                      setNav('media');
-                    }}
-                    className="flex w-full items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-left transition hover:border-[var(--accent)]/40"
-                  >
-                    <div className="min-w-0 pr-3">
-                      <div className="truncate text-sm font-semibold">{art.title}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                        <span>{variantKeys.length} 个平台版本</span>
-                        <span>·</span>
-                        <span>{art.screenshots.length} 张配图</span>
-                        {syncedCount > 0 && (
-                          <>
-                            <span>·</span>
-                            <span className="text-emerald-600">✓ 已同步 {syncedCount} 平台草稿</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          </section>
         </div>
 
-        {/* 8-Platform Status Strip */}
-        <div className="ew-card rounded-2xl p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-bold">8 大目标平台草稿箱连接状态</h2>
+        {/* ==================== ROW 2: 8-PLATFORM BRAND-GLOW SPARKLINE CARDS ==================== */}
+        <section>
+          <div className="mb-2 flex items-center justify-between px-1">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+                8 大全平台矩阵监控
+              </h3>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                点击任意卡片可录入真实粉丝/阅读快照，亦支持 CLI `ew metrics record` 自动写入
+              </span>
+            </div>
             <button
               onClick={() => setNav('hub')}
               className="text-xs font-medium text-[var(--accent)] hover:underline"
             >
-              管理授权与一键多发 →
+              管理平台授权 ({connectedCount}/8) ›
             </button>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-8">
-            {PLATFORM_LIST.map((p) => {
-              const acc = accounts.find((a) => a.platform === p.id);
+
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4 2xl:grid-cols-8">
+            {PLATFORM_LIST.map((meta) => {
+              const snap =
+                platformSnapshots.find((s) => s.platform === meta.id) || {
+                  platform: meta.id,
+                  followers: 0,
+                  followersDeltaToday: 0,
+                  followersDelta7d: 0,
+                  totalViews: 0,
+                  engagementRatePct: 0,
+                  updatedAt: '',
+                };
+              const acc = accounts.find((a) => a.platform === meta.id);
               const connected = acc?.status === 'connected' || acc?.status === 'api_configured';
+              const spark = buildSparklinePoints(meta.id, dailyMetrics, snap);
+
               return (
                 <button
-                  key={p.id}
-                  onClick={() => setNav('hub')}
-                  className="flex flex-col items-start rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-left transition hover:border-[var(--accent)]/40"
+                  key={meta.id}
+                  onClick={() => setEditingStat({ ...snap })}
+                  style={{ ['--plat-color' as string]: meta.accentColor }}
+                  className="ew-plat-card group flex flex-col p-3.5 text-left"
                 >
-                  <div className="flex w-full items-center justify-between">
-                    <span
-                      className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: p.accentColor }}
-                    />
-                    {connected ? (
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                    ) : (
-                      <span className="h-2 w-2 rounded-full bg-[var(--border-subtle)]" />
-                    )}
+                  {/* Header: Logo + Name + Connection State */}
+                  <div className="relative z-10 flex items-center gap-2">
+                    <PlatformGlyph platform={meta.id} size={23} />
+                    <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      {meta.shortName}
+                    </span>
+                    <span className="ml-auto inline-flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          connected ? 'bg-[#30d158]' : 'bg-[var(--text-muted)]/40'
+                        }`}
+                      />
+                      <Edit3 className="h-3 w-3 opacity-0 transition group-hover:opacity-80" />
+                    </span>
                   </div>
-                  <div className="mt-2 text-xs font-bold">{p.shortName}</div>
-                  <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
-                    {connected ? '已就绪' : '点击授权'}
+
+                  {/* Hero Metric */}
+                  <div className="relative z-10 mt-2.5 text-[26px] font-semibold leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
+                    {formatCompactNum(snap.followers)}
+                  </div>
+
+                  {/* Growth Pills */}
+                  <div className="relative z-10 mt-1.5 flex flex-wrap gap-1">
+                    <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
+                      今
+                      <b className={snap.followersDeltaToday < 0 ? 'neg' : ''}>
+                        {snap.followersDeltaToday >= 0 ? `+${snap.followersDeltaToday}` : snap.followersDeltaToday}
+                      </b>
+                    </span>
+                    <span className="ew-gpill !px-2 !py-0.5 !text-[10.5px]">
+                      7天<b>+{snap.followersDelta7d}</b>
+                    </span>
+                  </div>
+
+                  {/* Brand-Color Area Sparkline */}
+                  <div className="relative z-10 my-2">
+                    <AreaSparkline
+                      values={spark}
+                      color={meta.id === 'douyin' ? '#0a84ff' : meta.accentColor}
+                      id={meta.id}
+                    />
+                  </div>
+
+                  {/* 2-Column Footer */}
+                  <div className="relative z-10 mt-auto grid grid-cols-2 gap-1 border-t border-[var(--border-subtle)] pt-2 text-[10.5px] text-[var(--text-muted)]">
+                    <div className="min-w-0">
+                      <span className="block truncate">累计曝光</span>
+                      <b className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)] ew-tabular">
+                        {formatCompactNum(snap.totalViews)}
+                      </b>
+                    </div>
+                    <div className="min-w-0">
+                      <span className="block truncate">互动率</span>
+                      <b className="block truncate text-[12.5px] font-semibold text-[var(--text-primary)] ew-tabular">
+                        {snap.engagementRatePct.toFixed(1)}%
+                      </b>
+                    </div>
                   </div>
                 </button>
               );
             })}
           </div>
-        </div>
+        </section>
+
+        {/* ==================== ROW 3: BOTTOM LIVE TICKER & ACTION STRIP ==================== */}
+        <section className="ew-panel flex flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3 text-xs text-[var(--text-secondary)]">
+          <div className="flex items-center gap-3">
+            <span className="font-semibold text-[var(--text-primary)]">创作与分发总览</span>
+            <span className="ew-tabular">
+              稿件 <b className="text-sm font-semibold text-[var(--text-primary)]">{overview?.articlesCount ?? 0}</b>
+            </span>
+            <span className="ew-tabular">
+              小说 <b className="text-sm font-semibold text-[var(--text-primary)]">{overview?.novelsCount ?? 0}</b>
+            </span>
+            <span className="ew-tabular">
+              草稿同步{' '}
+              <b className="text-sm font-semibold text-[var(--text-primary)]">
+                {overview?.syncedDraftsCount ?? 0}
+              </b>
+            </span>
+            <span className="ew-tabular">
+              排期 <b className="text-sm font-semibold text-[var(--text-primary)]">{schedules.length}</b>
+            </span>
+          </div>
+
+          <div className="min-w-0 flex-1 truncate text-right text-[11.5px] text-[var(--text-muted)]">
+            {latestPush ? (
+              <span>
+                最近动态：{PLATFORMS[latestPush.platform]?.shortName} 《{latestPush.title}》 · {latestPush.message}
+              </span>
+            ) : nextSchedule ? (
+              <span>
+                下一排期：{nextSchedule.scheduledAt.slice(5, 16).replace('T', ' ')} 《{nextSchedule.title}》 (
+                {SCHEDULE_STATUS_META[nextSchedule.status]?.label})
+              </span>
+            ) : (
+              <span>所有本地草稿均已实时归档，支持 Agent CLI 一键调用</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => setQuickOpen((v) => !v)}
+              className="ew-btn-subtle inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
+            >
+              <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />
+              速写
+            </button>
+            <button
+              disabled={sendingFeishu}
+              onClick={() => void handlePushFeishu()}
+              className="ew-btn-subtle inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
+            >
+              <Bell className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {sendingFeishu ? '推送中...' : '飞书日报'}
+            </button>
+            <button
+              onClick={() => setKioskMode(!kioskMode)}
+              className="ew-btn-subtle inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-[11.5px] font-semibold"
+            >
+              {kioskMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+              {kioskMode ? '退出大屏' : '大屏展示'}
+            </button>
+            <button
+              onClick={() => setNav('calendar')}
+              className="inline-flex items-center gap-0.5 font-semibold text-[var(--accent)] hover:underline"
+            >
+              发布日历 ›
+            </button>
+          </div>
+        </section>
       </div>
+
+      {/* Platform Metric Snapshot Editor Modal */}
+      {editingStat && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setEditingStat(null)}
+        >
+          <div
+            className="ew-panel w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <PlatformGlyph platform={editingStat.platform} size={28} />
+                <div>
+                  <h3 className="text-sm font-bold">{PLATFORMS[editingStat.platform].name} 数据快照</h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    录入真实运营数据，大屏与自动洞察将即时重算
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setEditingStat(null)}
+                className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">粉丝 / 读者总数</label>
+                <input
+                  type="number"
+                  value={editingStat.followers}
+                  onChange={(e) =>
+                    setEditingStat({ ...editingStat, followers: Number(e.target.value) })
+                  }
+                  className="ew-input w-full rounded-xl px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">累计曝光 / 阅读</label>
+                <input
+                  type="number"
+                  value={editingStat.totalViews}
+                  onChange={(e) =>
+                    setEditingStat({ ...editingStat, totalViews: Number(e.target.value) })
+                  }
+                  className="ew-input w-full rounded-xl px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">今日净增粉丝</label>
+                <input
+                  type="number"
+                  value={editingStat.followersDeltaToday}
+                  onChange={(e) =>
+                    setEditingStat({ ...editingStat, followersDeltaToday: Number(e.target.value) })
+                  }
+                  className="ew-input w-full rounded-xl px-3 py-2 font-mono"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">近 7 天净增粉丝</label>
+                <input
+                  type="number"
+                  value={editingStat.followersDelta7d}
+                  onChange={(e) =>
+                    setEditingStat({ ...editingStat, followersDelta7d: Number(e.target.value) })
+                  }
+                  className="ew-input w-full rounded-xl px-3 py-2 font-mono"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">平均互动率 (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={editingStat.engagementRatePct}
+                  onChange={(e) =>
+                    setEditingStat({ ...editingStat, engagementRatePct: Number(e.target.value) })
+                  }
+                  className="ew-input w-full rounded-xl px-3 py-2 font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-between">
+              <button
+                onClick={() => {
+                  setEditingStat(null);
+                  setNav('hub');
+                }}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                <Send className="h-3.5 w-3.5" />
+                去管理平台草稿授权
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setEditingStat(null)}
+                  className="ew-btn-subtle rounded-full px-4 py-1.5 text-xs font-semibold"
+                >
+                  取消
+                </button>
+                <button
+                  disabled={savingStat}
+                  onClick={() => void handleSaveStatModal()}
+                  className="ew-btn-primary rounded-full px-4 py-1.5 text-xs font-semibold"
+                >
+                  {savingStat ? '保存中...' : '保存快照'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

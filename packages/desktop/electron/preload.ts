@@ -3,15 +3,18 @@ import type {
   AppSettings,
   ArticleScreenshot,
   CaptureRouteSpec,
+  ContentScheduleItem,
+  DashboardBundle,
   DraftPushRecord,
   MediaArticle,
   MediaPlatformVariant,
-  NovelChapter,
   NovelPlatformStyle,
   NovelProject,
   PlatformAccountState,
   PlatformId,
+  PlatformSnapshotMetric,
   ProjectSnapshot,
+  VariantPerformanceMetrics,
   WorkspaceOverview,
   XhsSlide,
 } from '@easywrite/core/shared';
@@ -51,6 +54,25 @@ export interface EasyWriteAPI {
   // Overview & Settings
   getAppMeta: () => Promise<AppMetaDto>;
   getOverview: () => Promise<WorkspaceOverview>;
+  getDashboardBundle: () => Promise<DashboardBundle>;
+  listSchedules: () => Promise<ContentScheduleItem[]>;
+  saveSchedule: (item: ContentScheduleItem) => Promise<ContentScheduleItem>;
+  deleteSchedule: (id: string) => Promise<boolean>;
+  updatePlatformStats: (input: {
+    platform: PlatformId;
+    patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>>;
+  }) => Promise<PlatformSnapshotMetric[]>;
+  updateVariantMetrics: (input: {
+    articleId: string;
+    platform: PlatformId;
+    metrics: VariantPerformanceMetrics;
+    status?: 'draft' | 'ready' | 'synced' | 'published';
+  }) => Promise<MediaArticle | null>;
+  sendFeishuDailyCard: (input?: {
+    title?: string;
+    subtitle?: string;
+    lines?: string[];
+  }) => Promise<{ ok: boolean; message: string }>;
   getSettings: () => Promise<AppSettings>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   testAiConnection: () => Promise<{
@@ -160,6 +182,13 @@ export interface EasyWriteAPI {
 const api: EasyWriteAPI = {
   getAppMeta: () => ipcRenderer.invoke('app:meta'),
   getOverview: () => ipcRenderer.invoke('workspace:overview'),
+  getDashboardBundle: () => ipcRenderer.invoke('dashboard:bundle'),
+  listSchedules: () => ipcRenderer.invoke('schedules:list'),
+  saveSchedule: (item) => ipcRenderer.invoke('schedules:save', item),
+  deleteSchedule: (id) => ipcRenderer.invoke('schedules:delete', id),
+  updatePlatformStats: (input) => ipcRenderer.invoke('metrics:updatePlatform', input),
+  updateVariantMetrics: (input) => ipcRenderer.invoke('metrics:updateVariant', input),
+  sendFeishuDailyCard: (input) => ipcRenderer.invoke('feishu:sendCard', input),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   testAiConnection: () => ipcRenderer.invoke('ai:testConnection'),

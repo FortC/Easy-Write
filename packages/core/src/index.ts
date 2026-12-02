@@ -3,3 +3,4 @@ export * from './storage.js';
 export * from './github.js';
 export * from './ai.js';
 export * from './wechat-api.js';
+export * from './feishu.js';

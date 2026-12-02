@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  CalendarDays,
   Camera,
   FolderGit2,
   Home,
+  Maximize2,
   Moon,
   Search,
   Send,
@@ -17,6 +19,8 @@ export function CommandPalette() {
   const open = useAppStore((s) => s.commandOpen);
   const setOpen = useAppStore((s) => s.setCommandOpen);
   const setNav = useAppStore((s) => s.setNav);
+  const kioskMode = useAppStore((s) => s.kioskMode);
+  const setKioskMode = useAppStore((s) => s.setKioskMode);
   const novels = useAppStore((s) => s.novels);
   const articles = useAppStore((s) => s.articles);
   const setActiveNovel = useAppStore((s) => s.setActiveNovel);
@@ -41,12 +45,23 @@ export function CommandPalette() {
 
   const items = useMemo(() => {
     const base = [
-      { id: 'nav-home', label: '前往 总览工作台', group: '导航', icon: Home, run: () => setNav('home') },
-      { id: 'nav-novel', label: '前往 网文小说工坊（番茄 / 起点）', group: '导航', icon: BookOpen, run: () => setNav('novel') },
+      { id: 'nav-home', label: '前往 数据大屏中控台', group: '导航', icon: Home, run: () => setNav('home') },
+      { id: 'nav-calendar', label: '前往 发布日历与单篇复盘', group: '导航', icon: CalendarDays, run: () => setNav('calendar') },
       { id: 'nav-media', label: '前往 自媒体矩阵工坊（CSDN / 知乎 / 公众号 / 小红书 / 抖音）', group: '导航', icon: Sparkles, run: () => setNav('media') },
+      { id: 'nav-novel', label: '前往 网文小说工坊（番茄 / 起点）', group: '导航', icon: BookOpen, run: () => setNav('novel') },
       { id: 'nav-studio', label: '前往 项目运行 & 仿真截图室', group: '导航', icon: Camera, run: () => setNav('studio') },
       { id: 'nav-hub', label: '前往 平台草稿箱 & Agent CLI 控制台', group: '导航', icon: Send, run: () => setNav('hub') },
       { id: 'nav-settings', label: '前往 AI 模型与系统设置', group: '导航', icon: Settings, run: () => setNav('settings') },
+      {
+        id: 'toggle-kiosk',
+        label: kioskMode ? '退出大屏全屏展示模式' : '进入大屏全屏展示模式（Kiosk）',
+        group: '视图',
+        icon: Maximize2,
+        run: () => {
+          setNav('home');
+          setKioskMode(!kioskMode);
+        },
+      },
       {
         id: 'toggle-theme',
         label: theme === 'dark' ? '切换为 晴纸白（浅色主题）' : '切换为 墨韵暗（护眼暗色）',
@@ -82,7 +97,7 @@ export function CommandPalette() {
     if (!query.trim()) return all;
     const q = query.toLowerCase();
     return all.filter((i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
-  }, [novels, articles, query, theme, setNav, setActiveNovel, setActiveArticle, toggleTheme]);
+  }, [novels, articles, query, theme, kioskMode, setNav, setKioskMode, setActiveNovel, setActiveArticle, toggleTheme]);
 
   if (!open) return null;
 

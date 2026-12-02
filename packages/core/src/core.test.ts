@@ -174,4 +174,59 @@ describe('@easywrite/core', () => {
     expect(savedArticle?.variants.csdn?.status).toBe('synced');
     expect(savedArticle?.variants.csdn?.lastSyncUrl).toContain('12345');
   });
+
+  it('computes Maitian-style dashboard bundle, schedules CRUD, platform stats, and variant metrics', () => {
+    const wsDir = createTempDir('ew-dash-ws-');
+    const storage = new WorkspaceStorage(wsDir);
+
+    const initial = storage.getDashboardBundle();
+    expect(initial.dailyMetrics.length).toBeGreaterThanOrEqual(14);
+    expect(initial.platformSnapshots.length).toBe(8);
+    expect(initial.insights.length).toBeGreaterThanOrEqual(3);
+    expect(initial.schedules.length).toBeGreaterThanOrEqual(2);
+    expect(initial.totals.totalFollowers).toBeGreaterThan(0);
+
+    // Update platform stats and verify totals recalculate
+    const updatedStats = storage.updatePlatformStats('csdn', {
+      followers: 9999,
+      followersDeltaToday: 88,
+      followersDelta7d: 420,
+      totalViews: 55000,
+      engagementRatePct: 8.5,
+    });
+    const csdnSnap = updatedStats.find((s) => s.platform === 'csdn');
+    expect(csdnSnap?.followers).toBe(9999);
+    const afterStatBundle = storage.getDashboardBundle();
+    expect(afterStatBundle.totals.totalFollowers).toBeGreaterThanOrEqual(9999);
+
+    // Schedule CRUD
+    const now = new Date().toISOString();
+    const createdSch = storage.saveSchedule({
+      id: 'sch_unit_test',
+      title: '自动化单元测试排期',
+      targetType: 'media_article',
+      targetId: storage.listArticles()[0].id,
+      platforms: ['csdn', 'zhihu'],
+      scheduledAt: '2026-12-15T19:30:00',
+      status: 'awaiting_publish',
+      note: '测试备注',
+      createdAt: now,
+      updatedAt: now,
+    });
+    expect(storage.listSchedules().some((s) => s.id === createdSch.id)).toBe(true);
+    expect(storage.deleteSchedule(createdSch.id)).toBe(true);
+    expect(storage.listSchedules().some((s) => s.id === createdSch.id)).toBe(false);
+
+    // Single-article variant review metrics
+    const art = storage.listArticles()[0];
+    const updatedArt = storage.updateArticleVariantMetrics(
+      art.id,
+      'zhihu',
+      { views: 12400, likes: 380, comments: 45, favorites: 510, shares: 62 },
+      'published'
+    );
+    expect(updatedArt?.variants.zhihu?.status).toBe('published');
+    expect(updatedArt?.variants.zhihu?.metrics?.views).toBe(12400);
+    expect(updatedArt?.variants.zhihu?.metrics?.favorites).toBe(510);
+  });
 });

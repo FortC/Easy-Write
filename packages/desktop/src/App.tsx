@@ -1,14 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
-  BookOpen,
-  Camera,
-  Home,
   Info,
+  Maximize2,
+  Minimize2,
   Moon,
   Search,
-  Send,
-  Settings,
-  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -16,6 +12,7 @@ import logoImg from './assets/logo.png';
 import { AboutDialog } from './components/AboutDialog';
 import { CommandPalette } from './components/CommandPalette';
 import { useAppStore, type NavSection } from './store/useAppStore';
+import { CalendarReviewView } from './views/CalendarReviewView';
 import { DistributionHubView } from './views/DistributionHubView';
 import { HomeView } from './views/HomeView';
 import { MediaStudioView } from './views/MediaStudioView';
@@ -23,24 +20,46 @@ import { NovelStudioView } from './views/NovelStudioView';
 import { ProjectStudioView } from './views/ProjectStudioView';
 import { SettingsView } from './views/SettingsView';
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string; icon: typeof Home }> = [
-  { id: 'home', label: '总览', icon: Home },
-  { id: 'novel', label: '小说', icon: BookOpen },
-  { id: 'media', label: '自媒体', icon: Sparkles },
-  { id: 'studio', label: '截图室', icon: Camera },
-  { id: 'hub', label: '草稿箱', icon: Send },
-  { id: 'settings', label: '设置', icon: Settings },
+const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
+  { id: 'home', label: '大屏' },
+  { id: 'calendar', label: '日历与复盘' },
+  { id: 'media', label: '自媒体' },
+  { id: 'novel', label: '小说' },
+  { id: 'studio', label: '截图室' },
+  { id: 'hub', label: '草稿箱' },
+  { id: 'settings', label: '设置' },
 ];
+
+const WEEKDAY_CN = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function useLiveClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 15000);
+    return () => clearInterval(t);
+  }, []);
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const wd = WEEKDAY_CN[now.getDay()];
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return { dateLabel: `${m}/${d} ${wd}`, timeLabel: `${hh}:${mm}` };
+}
 
 export function App() {
   const initialized = useAppStore((s) => s.initialized);
   const activeNav = useAppStore((s) => s.activeNav);
   const zenMode = useAppStore((s) => s.zenMode);
-  const theme = useAppStore((s) => s.settings?.theme || 'light');
+  const kioskMode = useAppStore((s) => s.kioskMode);
+  const settings = useAppStore((s) => s.settings);
+  const accounts = useAppStore((s) => s.accounts);
+  const bridgeInfo = useAppStore((s) => s.bridgeInfo);
+  const theme = settings?.theme || 'light';
   const toasts = useAppStore((s) => s.toasts);
 
   const bootstrap = useAppStore((s) => s.bootstrap);
   const setNav = useAppStore((s) => s.setNav);
+  const setKioskMode = useAppStore((s) => s.setKioskMode);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
   const dismissToast = useAppStore((s) => s.dismissToast);
@@ -50,6 +69,19 @@ export function App() {
   const refreshAll = useAppStore((s) => s.refreshAll);
   const draftProgress = useAppStore((s) => s.draftProgress);
   const [aboutOpen, setAboutOpen] = useState(false);
+
+  const clock = useLiveClock();
+
+  const activeAiCfg = settings ? settings.providers[settings.activeProvider] : null;
+  const aiReady = Boolean(
+    activeAiCfg &&
+      activeAiCfg.apiBaseUrl &&
+      activeAiCfg.model &&
+      (activeAiCfg.preset === 'ollama' || (activeAiCfg.apiKey && activeAiCfg.apiKey.trim().length > 4))
+  );
+  const connectedCount = accounts.filter(
+    (a) => a.status === 'connected' || a.status === 'api_configured'
+  ).length;
 
   useEffect(() => {
     void bootstrap();
@@ -73,81 +105,163 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!kioskMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setKioskMode(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [kioskMode, setKioskMode]);
+
   if (!initialized) {
     return (
-      <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)]">
-        <img src={logoImg} alt="EasyWrite" className="h-14 w-14 rounded-2xl shadow-lg" />
-        <div className="text-sm font-semibold text-[var(--text-secondary)]">
-          正在唤醒 EasyWrite 易写工作台...
+      <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)]">
+        <div className="ew-bgfx" />
+        <img src={logoImg} alt="EasyWrite" className="relative z-10 h-14 w-14 rounded-2xl shadow-lg" />
+        <div className="relative z-10 text-sm font-semibold text-[var(--text-secondary)]">
+          正在唤醒 EasyWrite 易写创作大屏...
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-full w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Left Navigation Rail */}
+    <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Ambient Twin Radial Light Wash (Maitian v7 aesthetic) */}
+      <div className="ew-bgfx" />
+
+      {/* Apple / Maitian-Style Floating Top Bar */}
       {!zenMode && (
-        <aside className="flex w-[74px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-4">
-          <div className="flex flex-col items-center gap-2">
-            {/* Brand Emblem (Easy-Write EW Icon) */}
+        <header className="relative z-20 shrink-0 px-5 pb-2 pt-3">
+          <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-3">
+            {/* Brand Identity */}
             <button
               onClick={() => setNav('home')}
-              className="mb-3 flex h-11 w-11 items-center justify-center overflow-hidden rounded-xl shadow-md transition hover:scale-105"
-              title="EasyWrite 易写创作平台 (EW)"
+              className="inline-flex items-center gap-2.5 text-left transition hover:opacity-90"
+              title="EasyWrite 易写综合创作平台"
             >
-              <img src={logoImg} alt="EW" className="h-11 w-11 object-contain" />
+              <img
+                src={logoImg}
+                alt="EW"
+                className="h-8 w-8 rounded-[10px] object-contain shadow-sm ring-2 ring-white/85 dark:ring-white/15"
+              />
+              <div className="flex items-baseline gap-2">
+                <span className="text-[18px] font-bold tracking-tight text-[var(--text-primary)]">
+                  Easy<span className="text-[var(--accent)]">Write</span>
+                </span>
+                <span className="hidden text-[11px] tracking-widest text-[var(--text-muted)] xl:inline">
+                  创作与分发中控
+                </span>
+              </div>
             </button>
 
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeNav === item.id;
-              return (
+            {/* Segmented Pill Navigation (hidden in Kiosk wall-display mode) */}
+            {!kioskMode && (
+              <nav className="ew-nav-track ml-1 overflow-x-auto" aria-label="主导航">
+                {NAV_ITEMS.map((item) => (
+                  <button
+                    key={item.id}
+                    onClick={() => setNav(item.id)}
+                    className={`ew-nav-pill ${activeNav === item.id ? 'active' : ''}`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </nav>
+            )}
+
+            {/* Right Status Lights + Digital Clock + Utility Controls */}
+            <div className="ml-auto flex items-center gap-2">
+              <div className="hidden items-center gap-1.5 lg:flex">
                 <button
-                  key={item.id}
-                  onClick={() => setNav(item.id)}
-                  className={`flex w-14 flex-col items-center gap-1 rounded-xl py-2 text-[11px] font-semibold transition ${
-                    active
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
-                  }`}
+                  onClick={() => setNav('hub')}
+                  className={`ew-light ${bridgeInfo?.running ? 'ok' : 'warn'}`}
+                  title={`本地 Agent Bridge 端口：127.0.0.1:${bridgeInfo?.port || 18932}`}
                 >
-                  <Icon className="h-[18px] w-[18px]" />
-                  <span>{item.label}</span>
+                  <span className="ew-light-dot" />
+                  Bridge
                 </button>
-              );
-            })}
-          </div>
+                <button
+                  onClick={() => setNav('settings')}
+                  className={`ew-light ${aiReady ? 'ok' : 'warn'}`}
+                  title={
+                    aiReady
+                      ? `AI 已就绪：${activeAiCfg?.name} (${activeAiCfg?.model})`
+                      : '当前为离线模板模式，点击前往配置大模型 API Key'
+                  }
+                >
+                  <span className="ew-light-dot" />
+                  {aiReady ? 'AI 就绪' : '离线模板'}
+                </button>
+                <button
+                  onClick={() => setNav('hub')}
+                  className={`ew-light ${connectedCount > 0 ? 'ok' : 'warn'}`}
+                  title={`已授权 ${connectedCount} / 8 个平台草稿箱`}
+                >
+                  <span className="ew-light-dot" />
+                  平台 {connectedCount}/8
+                </button>
+              </div>
 
-          <div className="flex flex-col items-center gap-2">
-            <button
-              onClick={() => setCommandOpen(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              title="全局命令面板 (Ctrl + K)"
-            >
-              <Search className="h-4 w-4" />
-            </button>
-            <button
-              onClick={() => void toggleTheme()}
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              title={theme === 'dark' ? '切换晴纸白主题' : '切换墨韵暗主题'}
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              onClick={() => setAboutOpen(true)}
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              title="关于 EasyWrite / 联系作者"
-            >
-              <Info className="h-4 w-4" />
-            </button>
+              {/* Apple Thin Digital Clock */}
+              <div className="ml-1 hidden items-baseline gap-2 select-none sm:flex">
+                <span className="text-[11px] text-[var(--text-muted)]">{clock.dateLabel}</span>
+                <span className="text-[23px] font-light leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
+                  {clock.timeLabel}
+                </span>
+              </div>
+
+              {/* Compact Utility Actions */}
+              <div className="ml-1 flex items-center gap-1">
+                {activeNav === 'home' && (
+                  <button
+                    onClick={() => setKioskMode(!kioskMode)}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition ${
+                      kioskMode
+                        ? 'bg-[var(--accent)] text-white shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+                    }`}
+                    title={kioskMode ? '退出大屏全屏模式 (ESC)' : '切换大屏纯净展示模式'}
+                  >
+                    {kioskMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+                {!kioskMode && (
+                  <>
+                    <button
+                      onClick={() => setCommandOpen(true)}
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      title="全局命令面板 (Ctrl + K)"
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => void toggleTheme()}
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      title={theme === 'dark' ? '切换晴纸白主题' : '切换墨韵暗主题'}
+                    >
+                      {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      onClick={() => setAboutOpen(true)}
+                      className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      title="关于 EasyWrite / 联系作者"
+                    >
+                      <Info className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
           </div>
-        </aside>
+        </header>
       )}
 
       {/* Main Content Switcher */}
-      <main className="min-w-0 flex-1 overflow-hidden">
+      <main className="relative z-10 min-h-0 flex-1 overflow-hidden">
         {activeNav === 'home' && <HomeView />}
+        {activeNav === 'calendar' && <CalendarReviewView />}
         {activeNav === 'novel' && <NovelStudioView />}
         {activeNav === 'media' && <MediaStudioView />}
         {activeNav === 'studio' && <ProjectStudioView />}
@@ -161,18 +275,18 @@ export function App() {
 
       {/* Live Draft Sync Progress Indicator */}
       {draftProgress && (
-        <div className="fixed bottom-5 left-24 z-40 flex items-center gap-2.5 rounded-xl border border-[var(--accent)]/30 bg-[var(--bg-surface)] px-4 py-2.5 text-xs font-semibold shadow-xl">
+        <div className="fixed bottom-5 left-6 z-40 flex items-center gap-2.5 rounded-full border border-[var(--accent)]/30 bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-xl backdrop-blur-md">
           <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent)]" />
           <span className="text-[var(--text-primary)]">{draftProgress.message}</span>
         </div>
       )}
 
       {/* Toast Stack */}
-      <div className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col gap-2">
+      <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2">
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
+            className={`pointer-events-auto flex max-w-md items-center gap-3 rounded-2xl border px-4 py-3 text-xs font-medium shadow-xl backdrop-blur-md ${
               t.type === 'success'
                 ? 'border-emerald-500/30 bg-emerald-600 text-white'
                 : t.type === 'error'

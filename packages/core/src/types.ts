@@ -159,6 +159,16 @@ export interface ArticleScreenshot {
   createdAt: string;
 }
 
+export interface VariantPerformanceMetrics {
+  views: number;
+  likes: number;
+  comments: number;
+  favorites: number;
+  shares: number;
+  publishedUrl?: string;
+  publishedAt?: string;
+}
+
 export interface MediaPlatformVariant {
   platform: PlatformId;
   title: string;
@@ -170,10 +180,11 @@ export interface MediaPlatformVariant {
   xhsSlides?: XhsSlide[];
   douyinScript?: DouyinScene[];
   coverImagePath?: string;
-  status: 'draft' | 'ready' | 'synced';
+  status: 'draft' | 'ready' | 'synced' | 'published';
   lastSyncedAt?: string;
   lastSyncUrl?: string;
   lastSyncMessage?: string;
+  metrics?: VariantPerformanceMetrics;
 }
 
 export interface MediaArticle {
@@ -287,10 +298,75 @@ export interface AppSettings {
   providers: Record<AIProviderPreset, AIProviderConfig>;
   wechatApi: WeChatApiConfig;
   customWebhook: CustomWebhookConfig;
+  feishuWebhookUrl?: string;
   githubToken: string;
   bridgePort: number;
   editorFontSize: number;
   defaultNovelPlatform: NovelPlatformStyle;
+}
+
+export type ScheduleStatus = 'planned' | 'awaiting_publish' | 'draft_synced' | 'published' | 'failed';
+
+export interface ContentScheduleItem {
+  id: string;
+  title: string;
+  targetType: 'media_article' | 'novel_chapter';
+  targetId: string;
+  subId?: string;
+  platforms: PlatformId[];
+  scheduledAt: string;
+  status: ScheduleStatus;
+  coverImagePath?: string;
+  note?: string;
+  totalViews?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DailyActivityMetric {
+  date: string;
+  wordsByPlatform: Partial<Record<PlatformId, number>>;
+  draftsByPlatform: Partial<Record<PlatformId, number>>;
+  viewsByPlatform: Partial<Record<PlatformId, number>>;
+  followersDeltaByPlatform: Partial<Record<PlatformId, number>>;
+  milestoneLabel?: string;
+}
+
+export interface PlatformSnapshotMetric {
+  platform: PlatformId;
+  followers: number;
+  followersDeltaToday: number;
+  followersDelta7d: number;
+  totalViews: number;
+  engagementRatePct: number;
+  updatedAt: string;
+}
+
+export interface DashboardInsight {
+  id: string;
+  tag: string;
+  tone: 'info' | 'good' | 'purple' | 'warn';
+  text: string;
+  highlight?: string;
+}
+
+export interface DashboardBundle {
+  overview: WorkspaceOverview;
+  dailyMetrics: DailyActivityMetric[];
+  platformSnapshots: PlatformSnapshotMetric[];
+  schedules: ContentScheduleItem[];
+  insights: DashboardInsight[];
+  totals: {
+    totalWords: number;
+    wordsToday: number;
+    words7d: number;
+    words30d: number;
+    totalFollowers: number;
+    followersToday: number;
+    followers7d: number;
+    totalViews: number;
+    avgEngagementPct: number;
+  };
 }
 
 export interface WorkspaceOverview {

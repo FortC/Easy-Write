@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Bell,
   Check,
   Eye,
   EyeOff,
@@ -7,6 +8,7 @@ import {
   KeyRound,
   Moon,
   Save,
+  Send,
   Sun,
   Webhook,
 } from 'lucide-react';
@@ -22,6 +24,7 @@ export function SettingsView() {
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
+  const [testingFeishu, setTestingFeishu] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   useEffect(() => {
@@ -78,6 +81,19 @@ export function SettingsView() {
     const dir = await window.easywrite.pickFolder();
     if (dir) {
       setDraft({ ...draft, workspaceDir: dir });
+    }
+  };
+
+  const handleTestFeishu = async () => {
+    setTestingFeishu(true);
+    try {
+      await saveSettings(draft);
+      const res = await window.easywrite.sendFeishuDailyCard();
+      notify(res.message, res.ok ? 'success' : 'warning');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '飞书推送失败', 'error');
+    } finally {
+      setTestingFeishu(false);
     }
   };
 
@@ -285,6 +301,35 @@ export function SettingsView() {
               className="ew-input w-full rounded-xl px-3 py-2 font-mono text-xs"
             />
           </div>
+        </div>
+
+        {/* Feishu Daily Card Webhook (Maitian-inspired) */}
+        <div className="ew-card space-y-3 rounded-2xl p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold">
+                <Bell className="h-4 w-4 text-[var(--accent)]" />
+                飞书群机器人卡片通知（创作日报 / 分发进度播报）
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                粘贴飞书自定义机器人 Webhook 地址后，可在大屏一键推送每日粉丝/字数摘要，或由 CLI 命令 `ew notify feishu` 定时触发。
+              </p>
+            </div>
+            <button
+              disabled={testingFeishu}
+              onClick={() => void handleTestFeishu()}
+              className="ew-btn-subtle inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            >
+              <Send className="h-3.5 w-3.5 text-[var(--accent)]" />
+              {testingFeishu ? '发送中...' : '测试发送飞书日报卡片'}
+            </button>
+          </div>
+          <input
+            value={draft.feishuWebhookUrl || ''}
+            onChange={(e) => setDraft({ ...draft, feishuWebhookUrl: e.target.value })}
+            placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            className="ew-input w-full rounded-xl px-3 py-2 font-mono text-xs"
+          />
         </div>
 
         {/* Custom Webhook Extension */}

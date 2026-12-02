@@ -1,16 +1,21 @@
 import { create } from 'zustand';
 import type {
   AppSettings,
+  ContentScheduleItem,
+  DashboardBundle,
   DraftPushRecord,
   MediaArticle,
   NovelProject,
   PlatformAccountState,
+  PlatformId,
+  PlatformSnapshotMetric,
   ProjectSnapshot,
+  VariantPerformanceMetrics,
   WorkspaceOverview,
 } from '@easywrite/core/shared';
 import type { DraftProgressDto, RunnerStateDto } from '../../electron/preload';
 
-export type NavSection = 'home' | 'novel' | 'media' | 'studio' | 'hub' | 'settings';
+export type NavSection = 'home' | 'calendar' | 'media' | 'novel' | 'studio' | 'hub' | 'settings';
 
 export interface ToastMessage {
   id: string;
@@ -22,15 +27,18 @@ interface AppState {
   initialized: boolean;
   activeNav: NavSection;
   zenMode: boolean;
+  kioskMode: boolean;
   commandOpen: boolean;
 
   overview: WorkspaceOverview | null;
+  dashboard: DashboardBundle | null;
   settings: AppSettings | null;
   novels: NovelProject[];
   articles: MediaArticle[];
   projects: ProjectSnapshot[];
   accounts: PlatformAccountState[];
   pushRecords: DraftPushRecord[];
+  schedules: ContentScheduleItem[];
   runnerState: RunnerStateDto;
   draftProgress: DraftProgressDto | null;
   bridgeInfo: { running: boolean; port: number; cliPath: string } | null;
@@ -43,6 +51,7 @@ interface AppState {
 
   setNav: (nav: NavSection) => void;
   setZenMode: (zen: boolean) => void;
+  setKioskMode: (kiosk: boolean) => void;
   setCommandOpen: (open: boolean) => void;
   setActiveNovel: (novelId: string | null, chapterId?: string | null) => void;
   setActiveArticle: (articleId: string | null) => void;
@@ -53,12 +62,25 @@ interface AppState {
 
   bootstrap: () => Promise<void>;
   refreshAll: () => Promise<void>;
+  refreshDashboard: () => Promise<void>;
   saveSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   toggleTheme: () => Promise<void>;
   saveNovel: (novel: NovelProject) => Promise<NovelProject>;
   deleteNovel: (id: string) => Promise<void>;
   saveArticle: (article: MediaArticle) => Promise<MediaArticle>;
   deleteArticle: (id: string) => Promise<void>;
+  saveSchedule: (item: ContentScheduleItem) => Promise<ContentScheduleItem>;
+  deleteSchedule: (id: string) => Promise<void>;
+  updatePlatformStats: (
+    platform: PlatformId,
+    patch: Partial<Omit<PlatformSnapshotMetric, 'platform'>>
+  ) => Promise<void>;
+  updateVariantMetrics: (
+    articleId: string,
+    platform: PlatformId,
+    metrics: VariantPerformanceMetrics,
+    status?: 'draft' | 'ready' | 'synced' | 'published'
+  ) => Promise<void>;
   setRunnerState: (state: RunnerStateDto) => void;
   setDraftProgress: (ev: DraftProgressDto | null) => void;
   setAccounts: (accounts: PlatformAccountState[]) => void;
@@ -78,15 +100,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   activeNav: 'home',
   zenMode: false,
+  kioskMode: false,
   commandOpen: false,
 
   overview: null,
+  dashboard: null,
   settings: null,
   novels: [],
   articles: [],
   projects: [],
   accounts: [],
   pushRecords: [],
+  schedules: [],
   runnerState: DEFAULT_RUNNER,
   draftProgress: null,
   bridgeInfo: null,
@@ -97,8 +122,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeProjectId: null,
   toasts: [],
 
-  setNav: (activeNav) => set({ activeNav, zenMode: false }),
+  setNav: (activeNav) => set({ activeNav, zenMode: false, kioskMode: false }),
   setZenMode: (zenMode) => set({ zenMode }),
+  setKioskMode: (kioskMode) => set({ kioskMode }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
   setActiveNovel: (novelId, chapterId) => {
     const novel = get().novels.find((n) => n.id === novelId);
@@ -136,21 +162,34 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshAll: async () => {
-    const [overview, settings, novels, articles, projects, accounts, pushRecords, runnerState, bridgeInfo] =
-      await Promise.all([
-        window.easywrite.getOverview(),
-        window.easywrite.getSettings(),
-        window.easywrite.listNovels(),
-        window.easywrite.listArticles(),
-        window.easywrite.listProjects(),
-        window.easywrite.listAccounts(),
-        window.easywrite.listPushRecords(),
-        window.easywrite.runnerGetState(),
-        window.easywrite.getBridgeInfo(),
-      ]);
+    const [
+      overview,
+      dashboard,
+      settings,
+      novels,
+      articles,
+      projects,
+      accounts,
+      pushRecords,
+      runnerState,
+      bridgeInfo,
+    ] = await Promise.all([
+      window.easywrite.getOverview(),
+      window.easywrite.getDashboardBundle(),
+      window.easywrite.getSettings(),
+      window.easywrite.listNovels(),
+      window.easywrite.listArticles(),
+      window.easywrite.listProjects(),
+      window.easywrite.listAccounts(),
+      window.easywrite.listPushRecords(),
+      window.easywrite.runnerGetState(),
+      window.easywrite.getBridgeInfo(),
+    ]);
 
     set({
       overview,
+      dashboard,
+      schedules: dashboard.schedules,
       settings,
       novels,
       articles,
@@ -160,6 +199,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       runnerState,
       bridgeInfo,
     });
+  },
+
+  refreshDashboard: async () => {
+    const dashboard = await window.easywrite.getDashboardBundle();
+    set({ dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
   },
 
   saveSettings: async (patch) => {
@@ -183,19 +227,25 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveNovel: async (novel) => {
     const saved = await window.easywrite.saveNovel(novel);
-    const novels = await window.easywrite.listNovels();
-    const overview = await window.easywrite.getOverview();
-    set({ novels, overview });
+    const [novels, dashboard] = await Promise.all([
+      window.easywrite.listNovels(),
+      window.easywrite.getDashboardBundle(),
+    ]);
+    set({ novels, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
     return saved;
   },
 
   deleteNovel: async (id) => {
     await window.easywrite.deleteNovel(id);
-    const novels = await window.easywrite.listNovels();
-    const overview = await window.easywrite.getOverview();
+    const [novels, dashboard] = await Promise.all([
+      window.easywrite.listNovels(),
+      window.easywrite.getDashboardBundle(),
+    ]);
     set({
       novels,
-      overview,
+      dashboard,
+      overview: dashboard.overview,
+      schedules: dashboard.schedules,
       activeNovelId: novels[0]?.id || null,
       activeChapterId: novels[0]?.chapters[0]?.id || null,
     });
@@ -203,21 +253,52 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveArticle: async (article) => {
     const saved = await window.easywrite.saveArticle(article);
-    const articles = await window.easywrite.listArticles();
-    const overview = await window.easywrite.getOverview();
-    set({ articles, overview });
+    const [articles, dashboard] = await Promise.all([
+      window.easywrite.listArticles(),
+      window.easywrite.getDashboardBundle(),
+    ]);
+    set({ articles, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
     return saved;
   },
 
   deleteArticle: async (id) => {
     await window.easywrite.deleteArticle(id);
-    const articles = await window.easywrite.listArticles();
-    const overview = await window.easywrite.getOverview();
+    const [articles, dashboard] = await Promise.all([
+      window.easywrite.listArticles(),
+      window.easywrite.getDashboardBundle(),
+    ]);
     set({
       articles,
-      overview,
+      dashboard,
+      overview: dashboard.overview,
+      schedules: dashboard.schedules,
       activeArticleId: articles[0]?.id || null,
     });
+  },
+
+  saveSchedule: async (item) => {
+    const saved = await window.easywrite.saveSchedule(item);
+    await get().refreshDashboard();
+    return saved;
+  },
+
+  deleteSchedule: async (id) => {
+    await window.easywrite.deleteSchedule(id);
+    await get().refreshDashboard();
+  },
+
+  updatePlatformStats: async (platform, patch) => {
+    await window.easywrite.updatePlatformStats({ platform, patch });
+    await get().refreshDashboard();
+  },
+
+  updateVariantMetrics: async (articleId, platform, metrics, status) => {
+    await window.easywrite.updateVariantMetrics({ articleId, platform, metrics, status });
+    const [articles, dashboard] = await Promise.all([
+      window.easywrite.listArticles(),
+      window.easywrite.getDashboardBundle(),
+    ]);
+    set({ articles, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
   },
 
   setRunnerState: (runnerState) => set({ runnerState }),
