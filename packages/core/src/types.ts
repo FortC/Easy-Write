@@ -169,6 +169,25 @@ export interface VariantPerformanceMetrics {
   publishedAt?: string;
 }
 
+export interface ArticleReviewIssue {
+  severity: 'critical' | 'warning';
+  category: 'local_path' | 'localhost_url' | 'ai_chatter' | 'secret_leak' | 'placeholder' | 'format';
+  snippet: string;
+  suggestion: string;
+}
+
+export interface ArticleReviewReport {
+  score: number;
+  passed: boolean;
+  usedCloudAi: boolean;
+  reviewerModel: string;
+  summary: string;
+  issuesDetected: ArticleReviewIssue[];
+  fixedIssues: string[];
+  remainingWarnings: string[];
+  reviewedAt: string;
+}
+
 export interface MediaPlatformVariant {
   platform: PlatformId;
   title: string;
@@ -185,6 +204,7 @@ export interface MediaPlatformVariant {
   lastSyncUrl?: string;
   lastSyncMessage?: string;
   metrics?: VariantPerformanceMetrics;
+  reviewReport?: ArticleReviewReport;
 }
 
 export interface MediaArticle {
@@ -424,6 +444,7 @@ export interface AgentWorkerProfile {
 export type SwarmTaskStatus =
   | 'queued'
   | 'running'
+  | 'reviewing'
   | 'writing_done'
   | 'pushing_draft'
   | 'awaiting_publish'
@@ -446,6 +467,7 @@ export interface SwarmSubTask {
   articleId?: string;
   draftUrl?: string;
   draftMessage?: string;
+  reviewReport?: ArticleReviewReport;
   logs: string[];
   error?: string;
 }
@@ -453,10 +475,12 @@ export interface SwarmSubTask {
 export interface SwarmMission {
   id: string;
   topic: string;
+  publicRepoUrl?: string;
   sourceType: 'prompt' | 'github' | 'local-project';
   projectSnapshotId?: string;
   platforms: PlatformId[];
   autoPushDraft: boolean;
+  enableCloudReview?: boolean;
   notifyFeishu: boolean;
   fallbackToBuiltinAi: boolean;
   maxConcurrency: number;

@@ -391,6 +391,7 @@ export function HomeView() {
   const [sendingFeishu, setSendingFeishu] = useState(false);
   const [editingStat, setEditingStat] = useState<PlatformSnapshotMetric | null>(null);
   const [savingStat, setSavingStat] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState(false);
 
   const heroSlides = useMemo<HeroSlide[]>(() => {
     const slides: HeroSlide[] = [];
@@ -677,6 +678,53 @@ export function HomeView() {
   return (
     <div className="h-full overflow-y-auto px-5 pb-5 pt-2">
       <div className="mx-auto flex min-h-full max-w-[1680px] flex-col gap-4">
+        {/* Compact Beginner 3-Step Quick-Start Strip (auto-hides once user is up & running or dismissed) */}
+        {!kioskMode && !guideDismissed && (connectedCount === 0 || (overview?.syncedDraftsCount ?? 0) === 0) && (
+          <div className="ew-panel flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--accent)]">
+                3 步快速上手
+              </span>
+              <button
+                onClick={() => setNav('publish')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-white">
+                  1
+                </span>
+                去「发布工作台」内置页签扫码登录平台
+              </button>
+              <span className="text-[var(--text-muted)]">→</span>
+              <button
+                onClick={() => setNav('agents')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-white">
+                  2
+                </span>
+                去「创作工坊」自写或派 PicoClaw 写稿（自动云端 AI 二次审稿）
+              </button>
+              <span className="text-[var(--text-muted)]">→</span>
+              <button
+                onClick={() => setNav('publish')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 py-1 font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[#30d158] text-[10px] font-bold text-white">
+                  3
+                </span>
+                草稿自动写入页签，点发布即可（零弹窗）
+              </button>
+            </div>
+            <button
+              onClick={() => setGuideDismissed(true)}
+              className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              title="收起新手引导"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Optional Collapsible Instant 1-Line Creator Drawer */}
         {quickOpen && (
           <div className="ew-panel flex flex-wrap items-center gap-2.5 px-5 py-3.5">

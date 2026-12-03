@@ -4,6 +4,7 @@ import type {
   AgentEngineType,
   AgentWorkerProfile,
   AppSettings,
+  ArticleReviewReport,
   ArticleScreenshot,
   CaptureRouteSpec,
   ContentScheduleItem,
@@ -61,14 +62,23 @@ export interface MetricsSyncProgressDto {
   message: string;
 }
 
+export interface OpenEmbeddedTabDto {
+  platform?: PlatformId;
+  url: string;
+  mode?: 'login' | 'draft' | 'editor';
+  focus?: boolean;
+}
+
 export interface DispatchSwarmDto {
   topic: string;
+  publicRepoUrl?: string;
   platforms: PlatformId[];
   projectSnapshotId?: string;
   dispatchMode: 'auto' | 'engine' | 'profile';
   preferredEngine?: AgentEngineType;
   workerProfileId?: string;
   autoPushDraft?: boolean;
+  enableCloudReview?: boolean;
   notifyFeishu?: boolean;
   fallbackToBuiltinAi?: boolean;
   maxConcurrency?: number;
@@ -88,7 +98,25 @@ export interface EasyWriteAPI {
   }) => Promise<PlatformSnapshotMetric[]>;
   syncAllPlatformMetrics: () => Promise<PlatformMetricsSyncResult[]>;
   syncPlatformMetrics: (platform: PlatformId) => Promise<PlatformMetricsSyncResult>;
+  syncMetricsFromWebContents: (input: {
+    platform: PlatformId;
+    webContentsId: number;
+  }) => Promise<PlatformMetricsSyncResult>;
   resetPlatformStats: () => Promise<PlatformSnapshotMetric[]>;
+  reviewArticleVariant: (input: {
+    platform: PlatformId;
+    title: string;
+    content: string;
+    topic?: string;
+    publicRepoUrl?: string;
+    wechatThemeId?: string;
+  }) => Promise<{
+    title: string;
+    content: string;
+    htmlContent?: string;
+    xhsSlides?: XhsSlide[];
+    report: ArticleReviewReport;
+  }>;
   detectAgentEngines: () => Promise<AgentEngineStatus[]>;
   listAgentProfiles: () => Promise<AgentWorkerProfile[]>;
   saveAgentProfile: (profile: AgentWorkerProfile) => Promise<AgentWorkerProfile>;
@@ -200,6 +228,7 @@ export interface EasyWriteAPI {
     tags?: string[];
     coverImagePath?: string;
     keepWindowOpen?: boolean;
+    webContentsId?: number;
   }) => Promise<DraftPushRecord>;
   listPushRecords: () => Promise<DraftPushRecord[]>;
 
@@ -214,6 +243,7 @@ export interface EasyWriteAPI {
   onDraftProgress: (cb: (ev: DraftProgressDto) => void) => () => void;
   onMetricsSyncProgress: (cb: (ev: MetricsSyncProgressDto) => void) => () => void;
   onSwarmMissionUpdated: (cb: (mission: SwarmMission) => void) => () => void;
+  onOpenEmbeddedTab: (cb: (ev: OpenEmbeddedTabDto) => void) => () => void;
 }
 
 const api: EasyWriteAPI = {
@@ -226,7 +256,9 @@ const api: EasyWriteAPI = {
   updatePlatformStats: (input) => ipcRenderer.invoke('metrics:updatePlatform', input),
   syncAllPlatformMetrics: () => ipcRenderer.invoke('metrics:syncAll'),
   syncPlatformMetrics: (platform) => ipcRenderer.invoke('metrics:syncPlatform', platform),
+  syncMetricsFromWebContents: (input) => ipcRenderer.invoke('metrics:syncFromWebContents', input),
   resetPlatformStats: () => ipcRenderer.invoke('metrics:resetStats'),
+  reviewArticleVariant: (input) => ipcRenderer.invoke('ai:reviewVariant', input),
   detectAgentEngines: () => ipcRenderer.invoke('swarm:detectEngines'),
   listAgentProfiles: () => ipcRenderer.invoke('swarm:listProfiles'),
   saveAgentProfile: (profile) => ipcRenderer.invoke('swarm:saveProfile', profile),
@@ -317,6 +349,11 @@ const api: EasyWriteAPI = {
     const listener = (_e: Electron.IpcRendererEvent, mission: SwarmMission) => cb(mission);
     ipcRenderer.on('swarm:missionUpdated', listener);
     return () => ipcRenderer.removeListener('swarm:missionUpdated', listener);
+  },
+  onOpenEmbeddedTab: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, ev: OpenEmbeddedTabDto) => cb(ev);
+    ipcRenderer.on('publish:openTab', listener);
+    return () => ipcRenderer.removeListener('publish:openTab', listener);
   },
 };
 

@@ -1,38 +1,43 @@
 import { create } from 'zustand';
-import type {
-  AgentEngineStatus,
-  AgentWorkerProfile,
-  AppSettings,
-  ContentScheduleItem,
-  DashboardBundle,
-  DraftPushRecord,
-  MediaArticle,
-  NovelProject,
-  PlatformAccountState,
-  PlatformId,
-  PlatformMetricsSyncResult,
-  PlatformSnapshotMetric,
-  ProjectSnapshot,
-  SwarmMission,
-  VariantPerformanceMetrics,
-  WorkspaceOverview,
+import {
+  PLATFORMS,
+  type AgentEngineStatus,
+  type AgentWorkerProfile,
+  type AppSettings,
+  type ContentScheduleItem,
+  type DashboardBundle,
+  type DraftPushRecord,
+  type MediaArticle,
+  type NovelProject,
+  type PlatformAccountState,
+  type PlatformId,
+  type PlatformMetricsSyncResult,
+  type PlatformSnapshotMetric,
+  type ProjectSnapshot,
+  type SwarmMission,
+  type VariantPerformanceMetrics,
+  type WorkspaceOverview,
 } from '@easywrite/core/shared';
 import type {
   DispatchSwarmDto,
   DraftProgressDto,
   MetricsSyncProgressDto,
+  OpenEmbeddedTabDto,
   RunnerStateDto,
 } from '../../electron/preload';
 
-export type NavSection =
-  | 'home'
-  | 'agents'
-  | 'calendar'
-  | 'media'
-  | 'novel'
-  | 'studio'
-  | 'hub'
-  | 'settings';
+export type TopNavSection = 'home' | 'create' | 'publish' | 'calendar' | 'settings';
+export type CreateSubTab = 'media' | 'agents' | 'studio' | 'novel';
+export type NavSection = TopNavSection | CreateSubTab | 'hub';
+
+export interface EmbeddedPlatformTab {
+  id: string;
+  platform: PlatformId;
+  url: string;
+  title: string;
+  loading?: boolean;
+  webContentsId?: number;
+}
 
 export interface ToastMessage {
   id: string;
@@ -40,9 +45,25 @@ export interface ToastMessage {
   text: string;
 }
 
+function detectPlatformFromUrl(url: string): PlatformId {
+  const u = url.toLowerCase();
+  if (u.includes('csdn.net')) return 'csdn';
+  if (u.includes('zhihu.com')) return 'zhihu';
+  if (u.includes('oschina.net')) return 'oschina';
+  if (u.includes('weixin.qq.com') || u.includes('mp.weixin')) return 'wechat';
+  if (u.includes('xiaohongshu.com')) return 'xiaohongshu';
+  if (u.includes('douyin.com')) return 'douyin';
+  if (u.includes('fanqienovel.com')) return 'fanqie';
+  if (u.includes('write.qq.com') || u.includes('qidian.com')) return 'qidian';
+  return 'csdn';
+}
+
 interface AppState {
   initialized: boolean;
-  activeNav: NavSection;
+  activeNav: TopNavSection;
+  createSubTab: CreateSubTab;
+  publishTabs: EmbeddedPlatformTab[];
+  activePublishTabId: string; // 'hub' or tab.id
   zenMode: boolean;
   kioskMode: boolean;
   commandOpen: boolean;
@@ -72,6 +93,11 @@ interface AppState {
   toasts: ToastMessage[];
 
   setNav: (nav: NavSection) => void;
+  setCreateSubTab: (sub: CreateSubTab) => void;
+  openEmbeddedTab: (ev: OpenEmbeddedTabDto) => void;
+  setActivePublishTab: (tabId: string) => void;
+  closePublishTab: (tabId: string) => void;
+  updatePublishTab: (tabId: string, patch: Partial<EmbeddedPlatformTab>) => void;
   setZenMode: (zen: boolean) => void;
   setKioskMode: (kiosk: boolean) => void;
   setCommandOpen: (open: boolean) => void;
@@ -100,6 +126,10 @@ interface AppState {
   ) => Promise<void>;
   syncAllPlatformMetrics: () => Promise<PlatformMetricsSyncResult[]>;
   syncPlatformMetrics: (platform: PlatformId) => Promise<PlatformMetricsSyncResult>;
+  syncMetricsFromWebContents: (
+    platform: PlatformId,
+    webContentsId: number
+  ) => Promise<PlatformMetricsSyncResult>;
   resetPlatformStats: () => Promise<void>;
   updateVariantMetrics: (
     articleId: string,
@@ -132,6 +162,9 @@ const DEFAULT_RUNNER: RunnerStateDto = {
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
   activeNav: 'home',
+  createSubTab: 'media',
+  publishTabs: [],
+  activePublishTabId: 'hub',
   zenMode: false,
   kioskMode: false,
   commandOpen: false,
@@ -160,7 +193,78 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeProjectId: null,
   toasts: [],
 
-  setNav: (activeNav) => set({ activeNav, zenMode: false, kioskMode: false }),
+  setNav: (nav) => {
+    if (nav === 'media' || nav === 'agents' || nav === 'studio' || nav === 'novel') {
+      set({ activeNav: 'create', createSubTab: nav, zenMode: false, kioskMode: false });
+      return;
+    }
+    if (nav === 'hub') {
+      set({ activeNav: 'publish', activePublishTabId: 'hub', zenMode: false, kioskMode: false });
+      return;
+    }
+    set({ activeNav: nav, zenMode: false, kioskMode: false });
+  },
+
+  setCreateSubTab: (createSubTab) => set({ activeNav: 'create', createSubTab, zenMode: false }),
+
+  openEmbeddedTab: (ev) => {
+    const platform = ev.platform || detectPlatformFromUrl(ev.url);
+    const meta = PLATFORMS[platform];
+    const targetUrl = ev.url && /^https?:\/\//i.test(ev.url) ? ev.url : meta.draftBoxUrl;
+    const existing = get().publishTabs.find((t) => t.platform === platform);
+
+    if (existing) {
+      const nextTabs = get().publishTabs.map((t) =>
+        t.id === existing.id
+          ? {
+              ...t,
+              url: targetUrl,
+              title: meta.name,
+            }
+          : t
+      );
+      set({
+        publishTabs: nextTabs,
+        ...(ev.focus !== false
+          ? { activeNav: 'publish', activePublishTabId: existing.id, zenMode: false, kioskMode: false }
+          : {}),
+      });
+      return;
+    }
+
+    const tab: EmbeddedPlatformTab = {
+      id: `tab_${platform}`,
+      platform,
+      url: targetUrl,
+      title: meta.name,
+      loading: true,
+    };
+    set((s) => ({
+      publishTabs: [...s.publishTabs, tab],
+      ...(ev.focus !== false
+        ? { activeNav: 'publish', activePublishTabId: tab.id, zenMode: false, kioskMode: false }
+        : {}),
+    }));
+  },
+
+  setActivePublishTab: (activePublishTabId) =>
+    set({ activeNav: 'publish', activePublishTabId, zenMode: false, kioskMode: false }),
+
+  closePublishTab: (tabId) =>
+    set((s) => {
+      const nextTabs = s.publishTabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        s.activePublishTabId === tabId
+          ? nextTabs[nextTabs.length - 1]?.id || 'hub'
+          : s.activePublishTabId;
+      return { publishTabs: nextTabs, activePublishTabId: nextActive };
+    }),
+
+  updatePublishTab: (tabId, patch) =>
+    set((s) => ({
+      publishTabs: s.publishTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    })),
+
   setZenMode: (zenMode) => set({ zenMode }),
   setKioskMode: (kioskMode) => set({ kioskMode }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
@@ -368,6 +472,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const res = await window.easywrite.syncPlatformMetrics(platform);
       await get().refreshDashboard();
+      return res;
+    } finally {
+      set({ syncingMetrics: false, metricsSyncProgress: null });
+    }
+  },
+
+  syncMetricsFromWebContents: async (platform, webContentsId) => {
+    set({ syncingMetrics: true });
+    try {
+      const res = await window.easywrite.syncMetricsFromWebContents({ platform, webContentsId });
+      const [accounts, dashboard] = await Promise.all([
+        window.easywrite.checkAllAccounts(),
+        window.easywrite.getDashboardBundle(),
+      ]);
+      set({ accounts, dashboard, overview: dashboard.overview, schedules: dashboard.schedules });
       return res;
     } finally {
       set({ syncingMetrics: false, metricsSyncProgress: null });

@@ -1,6 +1,6 @@
 {
   "name": "@easywrite/core",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "module",
   "description": "EasyWrite core workspace, AI orchestration, GitHub analyzer, and multi-platform formatters",
   "author": "Caoyuhao <1245507952@qq.com> (https://www.clblog.online)",

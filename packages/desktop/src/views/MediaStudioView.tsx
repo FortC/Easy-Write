@@ -20,6 +20,7 @@ import {
   Plus,
   Quote,
   Send,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Table2,
@@ -61,6 +62,7 @@ export function MediaStudioView() {
   const [activePlatform, setActivePlatform] = useState<PlatformId>('csdn');
   const [wechatThemeId, setWechatThemeId] = useState('editorial-indigo');
   const [aiBusy, setAiBusy] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
   const [batchPlatforms, setBatchPlatforms] = useState<PlatformId[]>(['csdn', 'zhihu', 'oschina', 'wechat']);
@@ -552,6 +554,60 @@ export function MediaStudioView() {
     }
   };
 
+  const handleCloudReviewVariant = async () => {
+    if (!activeArticle) return;
+    if (!varContent.trim()) {
+      notify('当前正文为空，无需审稿', 'warning');
+      return;
+    }
+    setReviewing(true);
+    try {
+      const proj = activeArticle.projectSnapshotId
+        ? projects.find((p) => p.id === activeArticle.projectSnapshotId)
+        : undefined;
+      const reviewed = await window.easywrite.reviewArticleVariant({
+        platform: activePlatform,
+        title: varTitle || activeArticle.title,
+        content: varContent,
+        topic: activeArticle.prompt,
+        publicRepoUrl: proj?.repoUrl,
+        wechatThemeId,
+      });
+      setVarTitle(reviewed.title);
+      setVarContent(reviewed.content);
+      const nextVariant: MediaPlatformVariant = {
+        ...(activeVariant || {
+          platform: activePlatform,
+          title: reviewed.title,
+          summary: varSummary,
+          tags: varTags.split(/[,，、\s]+/).filter(Boolean),
+          content: reviewed.content,
+          status: 'ready' as const,
+        }),
+        title: reviewed.title,
+        content: reviewed.content,
+        htmlContent: reviewed.htmlContent ?? activeVariant?.htmlContent,
+        xhsSlides: reviewed.xhsSlides ?? activeVariant?.xhsSlides,
+        reviewReport: reviewed.report,
+      };
+      await saveArticle({
+        ...activeArticle,
+        variants: {
+          ...activeArticle.variants,
+          [activePlatform]: nextVariant,
+        },
+      });
+      notify(
+        `二次审稿完成（评分 ${reviewed.report.score}/100，修复 ${reviewed.report.fixedIssues.length} 项）：${reviewed.report.summary}`,
+        reviewed.report.passed ? 'success' : 'warning'
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '云端审稿失败', 'error');
+    } finally {
+      setReviewing(false);
+    }
+  };
+
   const handleCopyFormatted = async () => {
     const adapted = adaptContentForPlatform(varContent, activePlatform, {
       title: varTitle,
@@ -774,6 +830,19 @@ export function MediaStudioView() {
                 {activePlatform === 'wechat' ? '复制微信样式' : '复制'}
               </button>
               <button
+                disabled={reviewing || aiBusy}
+                onClick={() => void handleCloudReviewVariant()}
+                className="ew-btn-subtle inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400"
+                title="执行云端 AI 二次审稿 + 本地路径（C:\ / C://）泄露清洗与排版润色"
+              >
+                {reviewing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                )}
+                {reviewing ? '云端审稿中...' : '云端 AI 二次审稿'}
+              </button>
+              <button
                 onClick={() => void handleExportMd()}
                 className="ew-btn-subtle rounded-xl px-2.5 py-1.5 text-xs font-medium"
                 title="导出当前文稿为 .md 文件"
@@ -857,6 +926,28 @@ export function MediaStudioView() {
                     <span className="ml-auto shrink-0 text-[11px] text-emerald-600">✓ {savedHint}</span>
                   )}
                 </div>
+
+                {activeVariant?.reviewReport && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-[11px] ${
+                      activeVariant.reviewReport.passed
+                        ? 'bg-[var(--good-bg)] text-[var(--good)]'
+                        : 'bg-[var(--warn-bg)] text-[var(--warn)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      二次审稿 {activeVariant.reviewReport.score}/100（
+                      {activeVariant.reviewReport.usedCloudAi ? '云端 AI' : '本地安全规则'}）：
+                      {activeVariant.reviewReport.summary}
+                    </span>
+                    {activeVariant.reviewReport.fixedIssues.length > 0 && (
+                      <span className="text-[10.5px] opacity-90">
+                        已自动修复：{activeVariant.reviewReport.fixedIssues.slice(0, 2).join('；')}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Markdown Quick Formatting Toolbar */}

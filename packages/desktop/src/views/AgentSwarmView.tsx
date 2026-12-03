@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Send,
   Settings2,
+  ShieldCheck,
   Square,
   Terminal,
   Trash2,
@@ -55,6 +56,8 @@ function taskStatusMeta(status: SwarmSubTask['status']) {
       return { label: '排队等待', cls: 'planned', spinning: false };
     case 'running':
       return { label: '子代理写作中', cls: 'draft_synced', spinning: true };
+    case 'reviewing':
+      return { label: '云端 AI 二次审稿中', cls: 'awaiting_publish', spinning: true };
     case 'writing_done':
       return { label: '写稿完成', cls: 'draft_synced', spinning: false };
     case 'pushing_draft':
@@ -88,6 +91,7 @@ export function AgentSwarmView() {
 
   const [tab, setTab] = useState<'dispatch' | 'fleet'>('dispatch');
   const [topic, setTopic] = useState('');
+  const [publicRepoUrl, setPublicRepoUrl] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [selectedPlatforms, setSelectedPlatforms] = useState<PlatformId[]>([
     'csdn',
@@ -99,6 +103,7 @@ export function AgentSwarmView() {
   const [preferredEngine, setPreferredEngine] = useState<AgentEngineType>('picoclaw');
   const [maxConcurrency, setMaxConcurrency] = useState(3);
   const [autoPushDraft, setAutoPushDraft] = useState(true);
+  const [enableCloudReview, setEnableCloudReview] = useState(true);
   const [fallbackToBuiltinAi, setFallbackToBuiltinAi] = useState(true);
   const [notifyFeishu, setNotifyFeishu] = useState(false);
   const [dispatching, setDispatching] = useState(false);
@@ -143,11 +148,13 @@ export function AgentSwarmView() {
     try {
       const mission = await dispatchSwarmMission({
         topic: finalTopic,
+        publicRepoUrl: publicRepoUrl.trim() || undefined,
         platforms: selectedPlatforms,
         projectSnapshotId: selectedProjectId || undefined,
         dispatchMode,
         preferredEngine: dispatchMode === 'engine' ? preferredEngine : undefined,
         autoPushDraft,
+        enableCloudReview,
         notifyFeishu,
         fallbackToBuiltinAi,
         maxConcurrency,
@@ -444,6 +451,15 @@ export function AgentSwarmView() {
                 </div>
 
                 <div className="space-y-1.5 pt-1 text-[11.5px] text-[var(--text-secondary)]">
+                  <label className="flex cursor-pointer items-center gap-2 font-medium text-[var(--text-primary)]">
+                    <input
+                      type="checkbox"
+                      checked={enableCloudReview}
+                      onChange={(e) => setEnableCloudReview(e.target.checked)}
+                      className="accent-[var(--accent)]"
+                    />
+                    <span>写完自动执行云端 AI 二次审稿（清除 C:\xxx、修正错误发布地址与 AI 腔）</span>
+                  </label>
                   <label className="flex cursor-pointer items-center gap-2">
                     <input
                       type="checkbox"
@@ -451,7 +467,7 @@ export function AgentSwarmView() {
                       onChange={(e) => setAutoPushDraft(e.target.checked)}
                       className="accent-[var(--accent)]"
                     />
-                    <span>写完自动推送至已授权平台草稿箱（你只需最后点发布）</span>
+                    <span>审稿通过后自动写入已授权平台草稿箱（内置页签打开，不弹新窗口）</span>
                   </label>
                   <label className="flex cursor-pointer items-center gap-2">
                     <input
@@ -472,6 +488,17 @@ export function AgentSwarmView() {
                     <span>全部完成后推送飞书群机器人卡片通知</span>
                   </label>
                 </div>
+
+                {enableCloudReview && (
+                  <div className="pt-1">
+                    <input
+                      value={publicRepoUrl}
+                      onChange={(e) => setPublicRepoUrl(e.target.value)}
+                      placeholder="可选填真实公开项目/发布地址（如 https://github.com/u/repo），审稿时自动替换泄露的本地 C:\ 路径"
+                      className="ew-input w-full rounded-xl px-3 py-1.5 text-[11px]"
+                    />
+                  </div>
+                )}
               </div>
 
               <button
@@ -629,6 +656,39 @@ export function AgentSwarmView() {
                           {task.title && (
                             <div className="mt-2.5 truncate text-xs font-semibold text-[var(--text-primary)]">
                               《{task.title}》
+                            </div>
+                          )}
+
+                          {/* Cloud AI Second-Pass Review Report Card */}
+                          {task.reviewReport && (
+                            <div
+                              className={`mt-2 rounded-xl px-3 py-2 text-[11px] ${
+                                task.reviewReport.passed
+                                  ? 'bg-[var(--good-bg)] text-[var(--good)]'
+                                  : 'bg-[var(--warn-bg)] text-[var(--warn)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 font-semibold">
+                                <span className="inline-flex items-center gap-1">
+                                  <ShieldCheck className="h-3.5 w-3.5" />
+                                  二次审稿 {task.reviewReport.score} 分
+                                  {task.reviewReport.fixedIssues.length > 0
+                                    ? ` · 自动修复 ${task.reviewReport.fixedIssues.length} 项`
+                                    : ' · 未检出路径/格式风险'}
+                                </span>
+                                <span className="text-[10px] opacity-80">
+                                  {task.reviewReport.usedCloudAi ? '云端 AI 复核' : '规则清洗'}
+                                </span>
+                              </div>
+                              {task.reviewReport.fixedIssues.length > 0 && (
+                                <div className="mt-1 space-y-0.5 text-[10.5px] opacity-90">
+                                  {task.reviewReport.fixedIssues.slice(0, 3).map((fx, i) => (
+                                    <div key={i} className="truncate">
+                                      ✓ {fx}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           )}
 

@@ -11,6 +11,7 @@ import {
   generatePlatformArticleVariant,
   PLATFORMS,
   renderMarkdownToWeChatHtml,
+  reviewArticleWithCloudAI,
   sendFeishuCard,
   type AgentEngineStatus,
   type AgentEngineType,
@@ -27,12 +28,14 @@ import type { PlatformConnectorManager } from './platform-connector';
 
 export interface DispatchSwarmInput {
   topic: string;
+  publicRepoUrl?: string;
   platforms: PlatformId[];
   projectSnapshotId?: string;
   dispatchMode: 'auto' | 'engine' | 'profile';
   preferredEngine?: AgentEngineType;
   workerProfileId?: string;
   autoPushDraft?: boolean;
+  enableCloudReview?: boolean;
   notifyFeishu?: boolean;
   fallbackToBuiltinAi?: boolean;
   maxConcurrency?: number;
@@ -154,10 +157,11 @@ function buildSubagentPrompt(params: {
     `【核心选题 / 要求】`,
     params.topic,
     projectBlock,
-    '【严格输出格式要求】',
+    '【严格输出格式与合规要求】',
     '1. 第一行必须是文章标题，格式为：`# 吸引人的平台爆款标题`',
     '2. 第二行给出 3-5 个标签，格式为：`标签：标签1, 标签2, 标签3`',
     '3. 空一行后直接输出完整 Markdown 正文（结构清晰、带小标题、干货细节充足；不要输出任何“好的我来帮你写”之类的客套话）。',
+    '4. 严禁把本机磁盘目录路径（如 C:\\xxx、C://xxx、D:/xxx、file:///）或 localhost 写进文章正文或误写为「发布地址/项目地址/下载链接」；若无公开链接请用“项目根目录”等通用表述。',
   ].join('\n');
 }
 
@@ -389,6 +393,7 @@ export class AgentSwarmRunner {
     const mission: SwarmMission = {
       id: missionId,
       topic: rawTopic,
+      publicRepoUrl: input.publicRepoUrl?.trim() || undefined,
       sourceType: isGithubOrPath
         ? rawTopic.startsWith('http')
           ? 'github'
@@ -397,6 +402,7 @@ export class AgentSwarmRunner {
       projectSnapshotId: input.projectSnapshotId,
       platforms,
       autoPushDraft: input.autoPushDraft !== false,
+      enableCloudReview: input.enableCloudReview !== false,
       notifyFeishu: Boolean(input.notifyFeishu),
       fallbackToBuiltinAi: Boolean(input.fallbackToBuiltinAi),
       maxConcurrency: Math.max(1, Math.min(6, input.maxConcurrency || 3)),
@@ -656,7 +662,7 @@ export class AgentSwarmRunner {
     task.logs.push(`[启动] 正在调用 ${worker.name} 为 ${PLATFORMS[task.platform].name} 撰写稿件...`);
     this.persistAndEmit(mission);
 
-    const runBuiltinFallback = async (reason?: string) => {
+    const runBuiltinFallback = async (reason?: string): Promise<MediaPlatformVariant> => {
       if (reason) {
         task.logs.push(`[回退] ${reason}`);
         this.persistAndEmit(mission);
@@ -680,24 +686,72 @@ export class AgentSwarmRunner {
         }
       );
       task.logs.push(
-        `[完稿] ${usedFallback ? '离线模板' : '内置 AI 大模型'} 已生成《${variant.title}》（${countChineseWords(
+        `[初稿完成] ${usedFallback ? '离线模板' : '内置 AI 大模型'} 已生成《${variant.title}》（${countChineseWords(
           variant.content
         )} 字）`
       );
-      onDone(variant);
+      return variant;
+    };
+
+    const finalizeWithOptionalCloudReview = async (draftVariant: MediaPlatformVariant) => {
+      if (mission.enableCloudReview === false) {
+        onDone(draftVariant);
+        return;
+      }
+      task.status = 'reviewing';
+      task.logs.push('[二次审稿] 正在执行云端 AI 复核与本地路径/链接安全体检（自动规避 C:\\ / C:// 等误写）...');
+      this.persistAndEmit(mission);
+
+      const publicRepoUrl =
+        mission.publicRepoUrl ||
+        project?.repoUrl ||
+        (mission.topic.match(/https?:\/\/github\.com\/[^\s)\]]+/i)?.[0] ?? undefined);
+
+      const reviewed = await reviewArticleWithCloudAI(this.storage.getSettings(), {
+        platform: task.platform,
+        title: draftVariant.title,
+        content: draftVariant.content,
+        topic: mission.topic,
+        publicRepoUrl,
+        wechatThemeId: draftVariant.wechatThemeId,
+      });
+
+      const finalVariant: MediaPlatformVariant = {
+        ...draftVariant,
+        title: reviewed.title,
+        content: reviewed.content,
+        htmlContent: reviewed.htmlContent ?? draftVariant.htmlContent,
+        xhsSlides: reviewed.xhsSlides ?? draftVariant.xhsSlides,
+        douyinScript: reviewed.douyinScript ?? draftVariant.douyinScript,
+        reviewReport: reviewed.report,
+      };
+      task.reviewReport = reviewed.report;
+      task.logs.push(
+        `[审稿完成] 评分 ${reviewed.report.score}/100（${
+          reviewed.report.usedCloudAi ? `云端 ${reviewed.report.reviewerModel}` : '本地静态规则清洗'
+        }）· 修复 ${reviewed.report.fixedIssues.length} 项：${reviewed.report.summary}`
+      );
+      onDone(finalVariant);
     };
 
     try {
+      let producedVariant: MediaPlatformVariant | null = null;
+      const captureProduced = (v: MediaPlatformVariant) => {
+        producedVariant = v;
+      };
+
       if (worker.engine === 'builtin_ai') {
         task.logs.push('[内置 AI] 启动并发大模型写手...');
         this.persistAndEmit(mission);
-        await runBuiltinFallback();
+        captureProduced(await runBuiltinFallback());
       } else {
         const resolvedBin = resolveExecutable(worker.command);
         if (!resolvedBin) {
           if (mission.fallbackToBuiltinAi) {
-            await runBuiltinFallback(
-              `本机未找到 "${worker.command}"，已按设置自动切换 EasyWrite 内置并发 AI 子代理`
+            captureProduced(
+              await runBuiltinFallback(
+                `本机未找到 "${worker.command}"，已按设置自动切换 EasyWrite 内置并发 AI 子代理`
+              )
             );
           } else {
             throw new Error(
@@ -721,10 +775,14 @@ export class AgentSwarmRunner {
             project ? `${project.name}：${PLATFORMS[task.platform].shortName} 实战解析` : mission.topic.slice(0, 36)
           );
           task.logs.push(
-            `[完稿] ${worker.name} 已输出《${variant.title}》（${countChineseWords(variant.content)} 字）`
+            `[初稿完成] ${worker.name} 已输出《${variant.title}》（${countChineseWords(variant.content)} 字）`
           );
-          onDone(variant);
+          captureProduced(variant);
         }
+      }
+
+      if (producedVariant) {
+        await finalizeWithOptionalCloudReview(producedVariant);
       }
 
       task.status = 'writing_done';

@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { BrowserWindow, clipboard, nativeImage, session } from 'electron';
+import { BrowserWindow, clipboard, nativeImage, session, webContents, type WebContents } from 'electron';
 import {
   adaptContentForPlatform,
   extractLocalImageRefs,
@@ -14,6 +14,17 @@ import {
   type PlatformId,
   type WorkspaceStorage,
 } from '@easywrite/core';
+
+/**
+ * 抽象统一渲染宿主：既可直接复用「发布工作台」内嵌多页签 <webview> 的 WebContents，
+ * 也可在后台静默任务（CLI / 多子代理）时创建隐藏 BrowserWindow，彻底避免弹窗轰炸！
+ */
+interface TargetSurface {
+  webContents: WebContents;
+  isDestroyed: () => boolean;
+  loadURL: (url: string) => Promise<void>;
+  focus?: () => void;
+}
 
 const PLATFORM_COOKIE_DOMAINS: Record<PlatformId, { domain: string; authCookies: string[] }> = {
   csdn: { domain: 'csdn.net', authCookies: ['UserName', 'UserToken', 'UserInfo'] },
@@ -41,7 +52,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 async function waitForAnySelector(
-  win: BrowserWindow,
+  win: TargetSurface,
   selectors: string[],
   timeoutMs = 12_000
 ): Promise<string | null> {
@@ -75,7 +86,7 @@ async function waitForAnySelector(
  * 通过真实 Electron 鼠标点击聚焦编辑器，确保 Draft.js / Cledit / ProseMirror / React 正确初始化选区
  */
 async function focusElementByRealClick(
-  win: BrowserWindow,
+  win: TargetSurface,
   selectors: string[],
   offset?: { x?: number; y?: number }
 ): Promise<{ ok: boolean; selector?: string }> {
@@ -130,13 +141,13 @@ async function focusElementByRealClick(
   }
 }
 
-async function pressKey(win: BrowserWindow, keyCode: string): Promise<void> {
+async function pressKey(win: TargetSurface, keyCode: string): Promise<void> {
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode });
   win.webContents.sendInputEvent({ type: 'keyUp', keyCode });
   await sleep(140);
 }
 
-async function clearFocusedEditor(win: BrowserWindow): Promise<void> {
+async function clearFocusedEditor(win: TargetSurface): Promise<void> {
   win.webContents.selectAll();
   await sleep(100);
   await pressKey(win, 'Backspace');
@@ -144,7 +155,7 @@ async function clearFocusedEditor(win: BrowserWindow): Promise<void> {
 }
 
 async function fillTitleInput(
-  win: BrowserWindow,
+  win: TargetSurface,
   selectors: string[],
   titleText: string
 ): Promise<boolean> {
@@ -182,7 +193,7 @@ async function fillTitleInput(
 }
 
 async function uploadFileViaCDP(
-  win: BrowserWindow,
+  win: TargetSurface,
   fileInputSelectors: string[],
   filePath: string
 ): Promise<boolean> {
@@ -224,7 +235,7 @@ async function uploadFileViaCDP(
   }
 }
 
-async function getElementTextLength(win: BrowserWindow, selectors: string[]): Promise<number> {
+async function getElementTextLength(win: TargetSurface, selectors: string[]): Promise<number> {
   try {
     return (await win.webContents.executeJavaScript(`
       (() => {
@@ -243,20 +254,30 @@ async function getElementTextLength(win: BrowserWindow, selectors: string[]): Pr
   }
 }
 
+export interface OpenEmbeddedTabEvent {
+  platform: PlatformId;
+  url: string;
+  mode: 'login' | 'draft' | 'editor';
+  focus?: boolean;
+}
+
 export class PlatformConnectorManager {
   private loginWindows = new Map<PlatformId, BrowserWindow>();
   private onWorkspaceChanged?: () => void;
   private onProgress?: (ev: DraftProgressEvent) => void;
+  private onOpenEmbeddedTab?: (ev: OpenEmbeddedTabEvent) => void;
 
   constructor(
     private storage: WorkspaceStorage,
     callbacks?: {
       onWorkspaceChanged?: () => void;
       onProgress?: (ev: DraftProgressEvent) => void;
+      onOpenEmbeddedTab?: (ev: OpenEmbeddedTabEvent) => void;
     }
   ) {
     this.onWorkspaceChanged = callbacks?.onWorkspaceChanged;
     this.onProgress = callbacks?.onProgress;
+    this.onOpenEmbeddedTab = callbacks?.onOpenEmbeddedTab;
   }
 
   private emitProgress(platform: PlatformId, stage: string, message: string): void {
@@ -315,11 +336,18 @@ export class PlatformConnectorManager {
 
   public openLoginWindow(
     platform: PlatformId,
-    onStatusUpdated?: (accounts: PlatformAccountState[]) => void
+    onStatusUpdated?: (accounts: PlatformAccountState[]) => void,
+    forceExternalWindow = false
   ): { opened: boolean; url: string } {
-    const existing = this.loginWindows.get(platform);
     const meta = PLATFORMS[platform];
 
+    // Prefer built-in multi-tab workspace instead of popping separate OS windows!
+    if (!forceExternalWindow && this.onOpenEmbeddedTab) {
+      this.onOpenEmbeddedTab({ platform, url: meta.loginUrl, mode: 'login', focus: true });
+      return { opened: true, url: meta.loginUrl };
+    }
+
+    const existing = this.loginWindows.get(platform);
     if (existing && !existing.isDestroyed()) {
       existing.show();
       existing.focus();
@@ -357,9 +385,19 @@ export class PlatformConnectorManager {
     return { opened: true, url: meta.loginUrl };
   }
 
-  public openDraftBoxWindow(platform: PlatformId, customUrl?: string): { opened: boolean; url: string } {
+  public openDraftBoxWindow(
+    platform: PlatformId,
+    customUrl?: string,
+    forceExternalWindow = false
+  ): { opened: boolean; url: string } {
     const meta = PLATFORMS[platform];
     const targetUrl = customUrl && /^https?:\/\//i.test(customUrl) ? customUrl : meta.draftBoxUrl;
+
+    if (!forceExternalWindow && this.onOpenEmbeddedTab) {
+      this.onOpenEmbeddedTab({ platform, url: targetUrl, mode: 'draft', focus: true });
+      return { opened: true, url: targetUrl };
+    }
+
     const win = new BrowserWindow({
       width: 1240,
       height: 840,
@@ -382,7 +420,7 @@ export class PlatformConnectorManager {
    * 3. 填入标题并触发「保存草稿」。
    */
   private async pushToCSDN(
-    win: BrowserWindow,
+    win: TargetSurface,
     title: string,
     markdown: string
   ): Promise<{
@@ -563,7 +601,7 @@ export class PlatformConnectorManager {
    * 3. 写入后校验真实 innerText 长度，若异常自动重试；等待知乎自动保存并捕获草稿 URL。
    */
   private async pushToZhihu(
-    win: BrowserWindow,
+    win: TargetSurface,
     title: string,
     markdown: string
   ): Promise<{
@@ -724,7 +762,7 @@ export class PlatformConnectorManager {
    * 通用平台安全投递器（开源中国 / 番茄小说 / 起点 / 公众号后台 / 小红书 / 抖音）
    */
   private async pushToGenericPlatform(
-    win: BrowserWindow,
+    win: TargetSurface,
     platform: PlatformId,
     title: string,
     formattedBody: string,
@@ -842,6 +880,7 @@ export class PlatformConnectorManager {
     tags?: string[];
     coverImagePath?: string;
     keepWindowOpen?: boolean;
+    webContentsId?: number;
   }): Promise<DraftPushRecord> {
     const meta = PLATFORMS[options.platform];
     const settings = this.storage.getSettings();
@@ -950,38 +989,59 @@ export class PlatformConnectorManager {
       }
     }
 
-    // Channel 3: Isolated Authorized Browser Session Engine
+    // Channel 3: Built-in Multi-Tab WebContents (Zero Popups!) or Silent Hidden Background Surface
     const adapted = adaptContentForPlatform(options.content, options.platform, {
       title: options.title,
       tags: options.tags,
     });
 
-    const win = new BrowserWindow({
-      width: 1280,
-      height: 860,
-      show: true,
-      title: `EasyWrite 自动草稿投递 — ${meta.name}（仅保存草稿，不自动发布）`,
-      autoHideMenuBar: true,
-      webPreferences: {
-        partition: getPlatformPartition(options.platform),
-        contextIsolation: true,
-        nodeIntegration: false,
-      },
-    });
+    let ownedHiddenWin: BrowserWindow | null = null;
+    let surface: TargetSurface;
+    const embeddedWc =
+      typeof options.webContentsId === 'number' ? webContents.fromId(options.webContentsId) : null;
+
+    if (embeddedWc && !embeddedWc.isDestroyed()) {
+      surface = {
+        webContents: embeddedWc,
+        isDestroyed: () => embeddedWc.isDestroyed(),
+        loadURL: (u: string) => embeddedWc.loadURL(u),
+      };
+    } else {
+      ownedHiddenWin = new BrowserWindow({
+        width: 1280,
+        height: 860,
+        show: false,
+        paintWhenInitiallyHidden: true,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: getPlatformPartition(options.platform),
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      surface = ownedHiddenWin;
+    }
 
     try {
-      await win.loadURL(meta.editorUrl);
+      await surface.loadURL(meta.editorUrl);
       await sleep(2200);
 
-      const currentUrl = win.webContents.getURL();
+      const currentUrl = surface.webContents.getURL();
       const needsLogin = /login|signin|passport|captcha|verify/i.test(currentUrl);
       if (needsLogin) {
         clipboard.writeText(adapted.formatted);
-        win.focus();
+        if (ownedHiddenWin && this.onOpenEmbeddedTab) {
+          this.onOpenEmbeddedTab({
+            platform: options.platform,
+            url: currentUrl || meta.loginUrl,
+            mode: 'login',
+            focus: true,
+          });
+        }
         return finalize({
           status: 'needs_user_action',
           draftUrl: currentUrl,
-          message: `检测到 ${meta.name} 需要登录或安全验证，已为您弹出官方窗口并归档本地草稿；登录后请再次点击一键同步。`,
+          message: `检测到 ${meta.name} 需要登录或安全验证，已在「发布工作台」内置页签打开官方页面并归档本地草稿；登录后请再次一键同步。`,
           finishedAt: new Date().toISOString(),
         });
       }
@@ -994,17 +1054,27 @@ export class PlatformConnectorManager {
       };
 
       if (options.platform === 'csdn') {
-        outcome = await this.pushToCSDN(win, options.title, adapted.formatted);
+        outcome = await this.pushToCSDN(surface, options.title, adapted.formatted);
       } else if (options.platform === 'zhihu') {
-        outcome = await this.pushToZhihu(win, options.title, adapted.formatted);
+        outcome = await this.pushToZhihu(surface, options.title, adapted.formatted);
       } else {
         outcome = await this.pushToGenericPlatform(
-          win,
+          surface,
           options.platform,
           options.title,
           adapted.formatted,
           options.htmlContent || adapted.html
         );
+      }
+
+      // If pushed in hidden background and user wants to inspect/publish, open inside built-in tab (never popup!)
+      if (ownedHiddenWin && options.keepWindowOpen !== false && this.onOpenEmbeddedTab) {
+        this.onOpenEmbeddedTab({
+          platform: options.platform,
+          url: outcome.draftUrl || meta.draftBoxUrl,
+          mode: 'draft',
+          focus: false,
+        });
       }
 
       return finalize(
@@ -1023,6 +1093,10 @@ export class PlatformConnectorManager {
         message: `草稿同步异常：${err instanceof Error ? err.message : String(err)}（已自动存档至软件草稿库并复制正文至剪贴板）`,
         finishedAt: new Date().toISOString(),
       });
+    } finally {
+      if (ownedHiddenWin && !ownedHiddenWin.isDestroyed()) {
+        ownedHiddenWin.destroy();
+      }
     }
   }
 }

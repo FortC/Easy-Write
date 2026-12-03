@@ -7,6 +7,7 @@ import {
   buildDouyinScriptFromMarkdown,
   buildXhsSlidesFromMarkdown,
   countChineseWords,
+  detectArticleIssues,
   evaluateNovelChapterMetrics,
   extractLocalImageRefs,
   generateNovelBlueprint,
@@ -14,6 +15,8 @@ import {
   renderMarkdownToCleanHtml,
   renderMarkdownToWeChatHtml,
   replaceLocalImageRefs,
+  reviewArticleWithCloudAI,
+  sanitizeArticleDeterministically,
   splitMarkdownByLocalImages,
   WorkspaceStorage,
 } from './index.js';
@@ -268,5 +271,59 @@ describe('@easywrite/core', () => {
     });
     expect(storage.listSwarmMissions()[0]?.id).toBe(savedMission.id);
     expect(storage.deleteSwarmMission(savedMission.id)).toBe(true);
+  });
+
+  it('detects and cleans leaked local paths (C://, C:\\, localhost) & AI chatter while preserving screenshot tags', async () => {
+    const dirtyTitle = 'EasyWrite 实战教程（参考 C:\\Users\\ASUS\\Easy-write）';
+    const dirtyBody = [
+      '好的，以下是根据你的大纲撰写的 CSDN 技术文章：',
+      '',
+      '本文介绍一款优秀的跨平台写作工具。',
+      '发布地址：C://Users/ASUS/Easy-write/release',
+      '线上地址：http://localhost:5173/dashboard',
+      '本地源码目录在 E:\\clb-pjs\\Easy-write 中可以看到完整结构。',
+      '',
+      '![真实大屏截图](E:/shots/dashboard.png)',
+      '',
+      '配置示例密钥 sk-1234567890abcdefghij1234 请妥善保管。',
+      '```ts',
+      'console.log("hello");',
+      '',
+      '希望这篇文章对您有所帮助！',
+    ].join('\n');
+
+    const issues = detectArticleIssues(dirtyTitle, dirtyBody);
+    expect(issues.some((i) => i.category === 'local_path')).toBe(true);
+    expect(issues.some((i) => i.category === 'localhost_url')).toBe(true);
+    expect(issues.some((i) => i.category === 'secret_leak')).toBe(true);
+    expect(issues.some((i) => i.category === 'ai_chatter')).toBe(true);
+    // Legitimate screenshot ref must NOT be flagged as local_path leak!
+    expect(issues.some((i) => i.snippet.includes('E:/shots/dashboard.png'))).toBe(false);
+
+    const sanitized = sanitizeArticleDeterministically(dirtyTitle, dirtyBody, {
+      publicRepoUrl: 'https://github.com/FortC/Easy-Write',
+    });
+    expect(sanitized.content).not.toContain('C://');
+    expect(sanitized.content).not.toContain('E:\\clb-pjs');
+    expect(sanitized.content).not.toContain('http://localhost:5173');
+    expect(sanitized.content).not.toContain('sk-1234567890');
+    expect(sanitized.content).not.toContain('好的，以下是');
+    expect(sanitized.content).toContain('https://github.com/FortC/Easy-Write');
+    expect(sanitized.content).toContain('![真实大屏截图](E:/shots/dashboard.png)');
+    expect(sanitized.fixedIssues.length).toBeGreaterThanOrEqual(4);
+
+    // Full review pipeline (offline fallback still produces passed clean article + structured report)
+    const wsDir = createTempDir('ew-review-ws-');
+    const storage = new WorkspaceStorage(wsDir);
+    const reviewed = await reviewArticleWithCloudAI(storage.getSettings(), {
+      platform: 'csdn',
+      title: dirtyTitle,
+      content: dirtyBody,
+      publicRepoUrl: 'https://github.com/FortC/Easy-Write',
+    });
+    expect(reviewed.report.passed).toBe(true);
+    expect(reviewed.content).not.toContain('C://');
+    expect(reviewed.content).toContain('![真实大屏截图](E:/shots/dashboard.png)');
+    expect(reviewed.report.fixedIssues.length).toBeGreaterThanOrEqual(3);
   });
 });

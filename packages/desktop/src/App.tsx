@@ -11,24 +11,18 @@ import {
 import logoImg from './assets/logo.png';
 import { AboutDialog } from './components/AboutDialog';
 import { CommandPalette } from './components/CommandPalette';
-import { useAppStore, type NavSection } from './store/useAppStore';
-import { AgentSwarmView } from './views/AgentSwarmView';
+import { useAppStore, type TopNavSection } from './store/useAppStore';
 import { CalendarReviewView } from './views/CalendarReviewView';
-import { DistributionHubView } from './views/DistributionHubView';
+import { CreateWorkspaceView } from './views/CreateWorkspaceView';
 import { HomeView } from './views/HomeView';
-import { MediaStudioView } from './views/MediaStudioView';
-import { NovelStudioView } from './views/NovelStudioView';
-import { ProjectStudioView } from './views/ProjectStudioView';
+import { PublishWorkspaceView } from './views/PublishWorkspaceView';
 import { SettingsView } from './views/SettingsView';
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string }> = [
-  { id: 'home', label: '大屏' },
-  { id: 'agents', label: 'Agent 派单' },
-  { id: 'calendar', label: '日历与复盘' },
-  { id: 'media', label: '自媒体' },
-  { id: 'novel', label: '小说' },
-  { id: 'studio', label: '截图室' },
-  { id: 'hub', label: '草稿箱' },
+const NAV_ITEMS: Array<{ id: TopNavSection; label: string }> = [
+  { id: 'home', label: '总览' },
+  { id: 'create', label: '创作工坊' },
+  { id: 'publish', label: '发布工作台' },
+  { id: 'calendar', label: '排期复盘' },
   { id: 'settings', label: '设置' },
 ];
 
@@ -57,11 +51,13 @@ export function App() {
   const accounts = useAppStore((s) => s.accounts);
   const bridgeInfo = useAppStore((s) => s.bridgeInfo);
   const swarmMissions = useAppStore((s) => s.swarmMissions);
+  const publishTabsCount = useAppStore((s) => s.publishTabs.length);
   const theme = settings?.theme || 'light';
   const toasts = useAppStore((s) => s.toasts);
 
   const bootstrap = useAppStore((s) => s.bootstrap);
   const setNav = useAppStore((s) => s.setNav);
+  const openEmbeddedTab = useAppStore((s) => s.openEmbeddedTab);
   const setKioskMode = useAppStore((s) => s.setKioskMode);
   const setCommandOpen = useAppStore((s) => s.setCommandOpen);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
@@ -103,6 +99,9 @@ export function App() {
     const unsubSwarm = window.easywrite.onSwarmMissionUpdated((mission) => {
       upsertSwarmMission(mission);
     });
+    const unsubEmbeddedTab = window.easywrite.onOpenEmbeddedTab((ev) => {
+      openEmbeddedTab(ev);
+    });
     let progressTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubProgress = window.easywrite.onDraftProgress((ev) => {
       setDraftProgress(ev);
@@ -115,6 +114,7 @@ export function App() {
       unsubWorkspace();
       unsubMetrics();
       unsubSwarm();
+      unsubEmbeddedTab();
       unsubProgress();
       if (progressTimer) clearTimeout(progressTimer);
     };
@@ -135,7 +135,7 @@ export function App() {
         <div className="ew-bgfx" />
         <img src={logoImg} alt="EasyWrite" className="relative z-10 h-14 w-14 rounded-2xl shadow-lg" />
         <div className="relative z-10 text-sm font-semibold text-[var(--text-secondary)]">
-          正在唤醒 EasyWrite 易写创作大屏...
+          正在唤醒 EasyWrite 易写创作工作台...
         </div>
       </div>
     );
@@ -146,7 +146,7 @@ export function App() {
       {/* Ambient Twin Radial Light Wash */}
       <div className="ew-bgfx" />
 
-      {/* Apple / Maitian-Style Floating Top Bar */}
+      {/* Streamlined 5-Tab Apple / Maitian-Style Floating Top Bar */}
       {!zenMode && (
         <header className="relative z-20 shrink-0 px-5 pb-2 pt-3">
           <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-3">
@@ -165,15 +165,15 @@ export function App() {
                 <span className="text-[18px] font-bold tracking-tight text-[var(--text-primary)]">
                   Easy<span className="text-[var(--accent)]">Write</span>
                 </span>
-                <span className="hidden text-[11px] tracking-widest text-[var(--text-muted)] 2xl:inline">
-                  创作与分发中控
+                <span className="hidden text-[11px] tracking-widest text-[var(--text-muted)] xl:inline">
+                  一站式创作与分发
                 </span>
               </div>
             </button>
 
-            {/* Segmented Pill Navigation */}
+            {/* Streamlined 5-Tab Segmented Pill Navigation */}
             {!kioskMode && (
-              <nav className="ew-nav-track ml-1 overflow-x-auto" aria-label="主导航">
+              <nav className="ew-nav-track ml-2 overflow-x-auto" aria-label="主导航">
                 {NAV_ITEMS.map((item) => (
                   <button
                     key={item.id}
@@ -181,8 +181,16 @@ export function App() {
                     className={`ew-nav-pill ${activeNav === item.id ? 'active' : ''}`}
                   >
                     <span>{item.label}</span>
-                    {item.id === 'agents' && runningSwarmCount > 0 && (
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-[#30d158]" />
+                    {item.id === 'create' && runningSwarmCount > 0 && (
+                      <span
+                        className="h-2 w-2 animate-pulse rounded-full bg-[#30d158]"
+                        title={`${runningSwarmCount} 个多子代理任务运行中`}
+                      />
+                    )}
+                    {item.id === 'publish' && publishTabsCount > 0 && (
+                      <span className="rounded-full bg-[var(--accent-soft)] px-1.5 py-0.2 text-[10px] font-bold text-[var(--accent)]">
+                        {publishTabsCount}
+                      </span>
                     )}
                   </button>
                 ))}
@@ -191,9 +199,9 @@ export function App() {
 
             {/* Right Status Lights + Digital Clock + Utility Controls */}
             <div className="ml-auto flex items-center gap-2">
-              <div className="hidden items-center gap-1.5 xl:flex">
+              <div className="hidden items-center gap-1.5 lg:flex">
                 <button
-                  onClick={() => setNav('hub')}
+                  onClick={() => setNav('publish')}
                   className={`ew-light ${bridgeInfo?.running ? 'ok' : 'warn'}`}
                   title={`本地 Agent Bridge 端口：127.0.0.1:${bridgeInfo?.port || 18932}`}
                 >
@@ -205,24 +213,23 @@ export function App() {
                   className={`ew-light ${aiReady ? 'ok' : 'warn'}`}
                   title={
                     aiReady
-                      ? `AI 已就绪：${activeAiCfg?.name} (${activeAiCfg?.model})`
-                      : '当前为离线模板模式，点击前往配置大模型 API Key'
+                      ? `云端 AI 已就绪：${activeAiCfg?.name} (${activeAiCfg?.model})`
+                      : '当前为离线模板模式，点击前往设置云端 AI API Key（同时开启云端二次审稿）'
                   }
                 >
                   <span className="ew-light-dot" />
-                  {aiReady ? 'AI 就绪' : '离线模板'}
+                  {aiReady ? '云端 AI 就绪' : '配置 AI'}
                 </button>
                 <button
-                  onClick={() => setNav('hub')}
+                  onClick={() => setNav('publish')}
                   className={`ew-light ${connectedCount > 0 ? 'ok' : 'warn'}`}
-                  title={`已授权 ${connectedCount} / 8 个平台草稿箱`}
+                  title={`已授权 ${connectedCount} / 8 个平台（均在内置页签内登录与发布）`}
                 >
                   <span className="ew-light-dot" />
                   平台 {connectedCount}/8
                 </button>
               </div>
 
-              {/* Apple Thin Digital Clock */}
               <div className="ml-1 hidden items-baseline gap-2 select-none sm:flex">
                 <span className="text-[11px] text-[var(--text-muted)]">{clock.dateLabel}</span>
                 <span className="text-[23px] font-light leading-none tracking-tight text-[var(--text-primary)] ew-tabular">
@@ -230,7 +237,6 @@ export function App() {
                 </span>
               </div>
 
-              {/* Compact Utility Actions */}
               <div className="ml-1 flex items-center gap-1">
                 {activeNav === 'home' && (
                   <button
@@ -276,23 +282,23 @@ export function App() {
         </header>
       )}
 
-      {/* Main Content Switcher */}
+      {/* Main Content — Keep PublishWorkspaceView mounted once opened so embedded <webview> tabs stay alive even when switching to Create/Home! */}
       <main className="relative z-10 min-h-0 flex-1 overflow-hidden">
         {activeNav === 'home' && <HomeView />}
-        {activeNav === 'agents' && <AgentSwarmView />}
+        {activeNav === 'create' && <CreateWorkspaceView />}
+        <div
+          className="h-full w-full overflow-hidden"
+          style={{ display: activeNav === 'publish' ? 'block' : 'none' }}
+        >
+          <PublishWorkspaceView />
+        </div>
         {activeNav === 'calendar' && <CalendarReviewView />}
-        {activeNav === 'novel' && <NovelStudioView />}
-        {activeNav === 'media' && <MediaStudioView />}
-        {activeNav === 'studio' && <ProjectStudioView />}
-        {activeNav === 'hub' && <DistributionHubView />}
         {activeNav === 'settings' && <SettingsView />}
       </main>
 
-      {/* Command Palette & About Dialog */}
       <CommandPalette />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Live Draft / Metrics Sync Progress Indicator */}
       {(draftProgress || metricsSyncProgress) && (
         <div className="fixed bottom-5 left-6 z-40 flex items-center gap-2.5 rounded-full border border-[var(--accent)]/30 bg-[var(--bg-surface)]/95 px-4 py-2 text-xs font-semibold shadow-xl backdrop-blur-md">
           <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--accent)]" />
@@ -302,7 +308,6 @@ export function App() {
         </div>
       )}
 
-      {/* Toast Stack */}
       <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex flex-col gap-2">
         {toasts.map((t) => (
           <div

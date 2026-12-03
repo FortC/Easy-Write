@@ -8,6 +8,7 @@ import {
   generateNovelChapterText,
   generatePlatformArticleVariant,
   PLATFORMS,
+  reviewArticleWithCloudAI,
   sendFeishuCard,
   summarizeNovelChapter,
   testAIConnection,
@@ -53,6 +54,11 @@ const connector = new PlatformConnectorManager(storage, {
   onProgress: (ev) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('draft:progress', ev);
+    }
+  },
+  onOpenEmbeddedTab: (ev) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('publish:openTab', ev);
     }
   },
 });
@@ -164,7 +170,18 @@ function createMainWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
+  });
+
+  // Intercept <webview> attachment so only safe http/https URLs attach cleanly
+  win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    if (!/^https?:\/\//i.test(params.src || '')) {
+      event.preventDefault();
+    }
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -212,7 +229,28 @@ function registerIpcHandlers(): void {
   ipcMain.handle('metrics:syncPlatform', (_e, platform: PlatformId) =>
     metricsCollector.syncSinglePlatform(platform)
   );
+  ipcMain.handle(
+    'metrics:syncFromWebContents',
+    (_e, input: { platform: PlatformId; webContentsId: number }) =>
+      metricsCollector.syncFromWebContents(input.platform, input.webContentsId)
+  );
   ipcMain.handle('metrics:resetStats', () => storage.resetPlatformStats());
+
+  // ===== Cloud AI Second-Pass Article Reviewer =====
+  ipcMain.handle(
+    'ai:reviewVariant',
+    async (
+      _e,
+      input: {
+        platform: PlatformId;
+        title: string;
+        content: string;
+        topic?: string;
+        publicRepoUrl?: string;
+        wechatThemeId?: string;
+      }
+    ) => reviewArticleWithCloudAI(storage.getSettings(), input)
+  );
 
   // ===== Multi-Agent Swarm (PicoClaw / Claude / OpenClaw / Built-in AI) =====
   ipcMain.handle('swarm:detectEngines', () => swarmRunner.detectEngines());
@@ -552,6 +590,17 @@ function registerIpcHandlers(): void {
     });
   });
 }
+
+app.on('web-contents-created', (_event, contents) => {
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      if (mainWindow && !mainWindow.isDestroyed() && /^https?:\/\//i.test(url)) {
+        mainWindow.webContents.send('publish:openTab', { url, focus: true });
+      }
+      return { action: 'deny' };
+    });
+  }
+});
 
 app.whenReady().then(async () => {
   if (process.platform === 'win32') {
