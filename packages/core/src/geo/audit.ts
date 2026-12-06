@@ -468,7 +468,7 @@ function checkS8SemanticDimensions(parsed: ParsedMarkdown): GeoAuditCheck {
       key: 'what',
       label: 'What(是什么/概念)',
       pattern:
-        /(?:什么是|是什么|简介|概述|定义|概念|定位|核心能力|能力矩阵|功能矩阵|数据模型|架构|范围|组成|\bwhat\s+is\b|\boverview\b|\bdefinition\b|\bfeatures\b|\barchitecture\b)/i,
+        /(?:什么是|是什么|是一款|是一个|是一种|是一套|简介|概述|定义|概念|定位|核心能力|能力矩阵|功能矩阵|数据模型|架构|范围|组成|\bwhat\s+is\b|\boverview\b|\bdefinition\b|\bfeatures\b|\barchitecture\b)/i,
     },
     {
       key: 'why',
