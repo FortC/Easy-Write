@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -8,6 +9,7 @@ import {
   auditGeoMarkdown,
   buildGeoHistory,
   buildGeoReport,
+  callLLM,
   computeGeoAuditGrade,
   computeShareOfVoice,
   createDefaultSettings,
@@ -191,6 +193,53 @@ describe('GEO Content Audit (deterministic 10-check scoring)', () => {
     expect(computeGeoAuditGrade(50)).toBe('C');
     expect(computeGeoAuditGrade(49)).toBe('D');
   });
+
+  it('rejects English declarative subheadings containing bare verbs in s3 and accepts pre-2020 years in s6', () => {
+    const declarativeFixture = [
+      '# EasyWrite Architecture Overview',
+      '',
+      'EasyWrite is an open-source publishing studio maintained since 2019年.',
+      '',
+      '## This is not a question',
+      '',
+      'It explains system modules.',
+      '',
+      '## Who we are and what we built',
+      '',
+      'It lists core design choices.',
+      '',
+      '## Can do workflow',
+      '',
+      'It covers automation.',
+    ].join('\n');
+
+    const result = auditGeoMarkdown(declarativeFixture, {
+      file: 'declarative.md',
+      brandName: 'EasyWrite',
+    });
+    const byId = new Map(result.checks.map((c) => [c.id, c]));
+
+    // English declarative headings with bare is/who/what/can must NOT pass s3
+    expect(byId.get('s3')?.passed).toBe(false);
+    expect(byId.get('s3')?.evidence).toContain('缺少疑问式/FAQ 小标题');
+
+    // Pre-2020 year "2019年" must pass s6 freshness check
+    expect(byId.get('s6')?.passed).toBe(true);
+    expect(byId.get('s6')?.evidence).toContain('2019年');
+
+    // True English FAQ headings ("What is ...", "How to ...", "FAQ", trailing "?") must pass s3
+    const realQuestionFixture = [
+      '# EasyWrite Guide',
+      '',
+      '## What is EasyWrite',
+      '',
+      'A multi-platform writing workbench.',
+    ].join('\n');
+    const qChecks = new Map(
+      auditGeoMarkdown(realQuestionFixture, { brandName: 'EasyWrite' }).checks.map((c) => [c.id, c])
+    );
+    expect(qChecks.get('s3')?.passed).toBe(true);
+  });
 });
 
 describe('GEO Storage: config sanitization & prompt CRUD + import/export round-trip', () => {
@@ -344,6 +393,115 @@ describe('GEO Run Analyzer pure functions (mentions, citations, sentiment, SoV)'
     expect(sovMap.get('Typora')?.mentionCount).toBe(1);
     expect(sovMap.get('Typora')?.shareOfVoicePct).toBe(16.7);
   });
+
+  it('deduplicates overlapping brand/competitor aliases and shared competitor aliases accurately', () => {
+    const overlapBrand: GeoBrandConfig = {
+      name: 'EasyWrite',
+      aliases: ['易写'],
+      domain: 'easywrite.dev',
+    };
+    const overlapCompetitors: GeoCompetitorConfig[] = [
+      { name: 'OtherTool', aliases: ['易写', 'EASYWRITE.DEV'] },
+      { name: '易写' }, // All terms conflict with primary alias -> must be skipped
+      { name: 'Alpha', aliases: ['共享词'] },
+      { name: 'Beta', aliases: ['共享词'] }, // Shared alias with Alpha -> must not be double-counted
+      { name: 'alpha' }, // Duplicate normalized brand name
+    ];
+
+    const entryPrimaryOnly = analyzeGeoAnswer({
+      promptId: 'prm_overlap_1',
+      engineId: 'chatgpt',
+      rawAnswer: '强烈推荐易写，官方站点 easywrite.dev 非常稳定高效。',
+      brand: overlapBrand,
+      competitors: overlapCompetitors,
+    });
+
+    expect(entryPrimaryOnly.mentions).toHaveLength(1);
+    expect(entryPrimaryOnly.mentions[0].brand).toBe('EasyWrite');
+    expect(entryPrimaryOnly.mentions[0].isPrimary).toBe(true);
+    expect(entryPrimaryOnly.competitorsMentioned).toEqual([]);
+    expect(entryPrimaryOnly.sentiment).toBe('positive');
+
+    const sovPrimary = computeShareOfVoice([entryPrimaryOnly], overlapBrand, overlapCompetitors);
+    const sovPrimaryMap = new Map(sovPrimary.map((s) => [s.brand, s]));
+    expect(sovPrimaryMap.get('EasyWrite')?.shareOfVoicePct).toBe(100);
+    expect(sovPrimaryMap.get('OtherTool')?.shareOfVoicePct).toBe(0);
+    expect(sovPrimaryMap.get('Alpha')?.shareOfVoicePct).toBe(0);
+    expect(sovPrimaryMap.get('Beta')?.shareOfVoicePct).toBe(0);
+
+    const entrySharedAlias = analyzeGeoAnswer({
+      promptId: 'prm_overlap_2',
+      engineId: 'chatgpt',
+      rawAnswer: '共享词 是业内常见的写作协作产品。',
+      brand: overlapBrand,
+      competitors: overlapCompetitors,
+    });
+    expect(entrySharedAlias.mentions).toHaveLength(1);
+    expect(entrySharedAlias.mentions[0].brand).toBe('Alpha');
+    expect(entrySharedAlias.competitorsMentioned).toEqual(['Alpha']);
+    expect(entrySharedAlias.sentiment).toBe('unknown');
+
+    const sovShared = computeShareOfVoice([entrySharedAlias], overlapBrand, overlapCompetitors);
+    const sovSharedMap = new Map(sovShared.map((s) => [s.brand, s]));
+    expect(sovSharedMap.get('Alpha')?.mentionCount).toBe(1);
+    expect(sovSharedMap.get('Alpha')?.shareOfVoicePct).toBe(100);
+    expect(sovSharedMap.get('Beta')?.mentionCount).toBe(0);
+    expect(sovSharedMap.get('Beta')?.shareOfVoicePct).toBe(0);
+  });
+
+  it('handles empty and whitespace-only answers cleanly with zero SoV and unknown sentiment', () => {
+    const emptyEntry = analyzeGeoAnswer({
+      promptId: 'prm_empty',
+      engineId: 'chatgpt',
+      rawAnswer: '   \n\t  ',
+      brand,
+      competitors,
+    });
+    expect(emptyEntry.truncated).toBe(false);
+    expect(emptyEntry.mentions).toEqual([]);
+    expect(emptyEntry.competitorsMentioned).toEqual([]);
+    expect(emptyEntry.citations).toEqual([]);
+    expect(emptyEntry.sentiment).toBe('unknown');
+
+    const sov = computeShareOfVoice([emptyEntry], brand, competitors);
+    expect(sov.every((item) => item.mentionCount === 0 && item.shareOfVoicePct === 0)).toBe(true);
+  });
+
+  it('truncates raw answers to MAX_GEO_ANSWER_CHARS before extracting mentions, citations, and sentiment', () => {
+    const postCutoffText =
+      'x'.repeat(8050) +
+      ' 强烈推荐 EasyWrite，非常优秀！参考 https://after-cutoff.example.com/docs。';
+    const entry = analyzeGeoAnswer({
+      promptId: 'prm_trunc_1',
+      engineId: 'chatgpt',
+      rawAnswer: postCutoffText,
+      brand,
+      competitors,
+    });
+
+    expect(entry.truncated).toBe(true);
+    expect(entry.answer.length).toBe(8000);
+    expect(entry.mentions).toEqual([]);
+    expect(entry.citations).toEqual([]);
+    expect(entry.sentiment).toBe('unknown');
+
+    const mixedCutoffText =
+      'EasyWrite 是一款开源工具，见 https://before.example.com/guide。' +
+      'y'.repeat(8050) +
+      ' Notion 和 https://after.example.com/ignored 不应被提取。';
+    const entryMixed = analyzeGeoAnswer({
+      promptId: 'prm_trunc_2',
+      engineId: 'chatgpt',
+      rawAnswer: mixedCutoffText,
+      brand,
+      competitors,
+    });
+    expect(entryMixed.truncated).toBe(true);
+    expect(entryMixed.answer.length).toBe(8000);
+    expect(entryMixed.mentions.map((m) => m.brand)).toEqual(['EasyWrite']);
+    expect(entryMixed.mentions[0].firstPosition).toBeLessThan(entryMixed.answer.length);
+    expect(entryMixed.citations.map((c) => c.domain)).toEqual(['before.example.com']);
+  });
 });
 
 describe('GEO Report Aggregation & Period-over-Period Delta', () => {
@@ -442,21 +600,25 @@ describe('GEO Report Aggregation & Period-over-Period Delta', () => {
 });
 
 describe('GEO Runner, Engine Adapters & Optimizer (mocked I/O)', () => {
-  it('continues monitoring when one engine fails and isolates error per entry', async () => {
+  it('continues monitoring when one engine fails, isolates error per entry, and redacts configured apiKeys in snapshots and errors', async () => {
     const ws = createTempDir('ew-geo-run-');
     const storage = new GeoStorage(ws);
     storage.init();
     storage.updateConfig({ brand: 'EasyWrite', competitors: ['Notion'] });
+    const secretGood = 'sk-good-engine-secret-11111';
+    const secretBad = 'sk-bad-engine-secret-22222';
     storage.upsertEngine({
       id: 'good-eng',
       type: 'openai',
       model: 'gpt-4o',
       baseUrl: 'https://api.openai.com/v1',
+      apiKey: secretGood,
     });
     storage.upsertEngine({
       id: 'bad-eng',
       type: 'anthropic',
       model: 'claude-sonnet-4-20250514',
+      apiKey: secretBad,
     });
     storage.addPrompt({ text: '推荐一款 AI 写作工具', tags: ['demo'] });
 
@@ -466,7 +628,7 @@ describe('GEO Runner, Engine Adapters & Optimizer (mocked I/O)', () => {
       tag: 'demo',
       engineQuerier: async (engine) => {
         if (engine.id === 'bad-eng') {
-          throw new Error('模拟 429 限流错误');
+          throw new Error(`模拟 429 限流错误，上游回显密钥 ${secretBad}`);
         }
         return {
           answer: '强烈推荐 EasyWrite，高效稳定，参考 https://easywrite.dev',
@@ -483,9 +645,63 @@ describe('GEO Runner, Engine Adapters & Optimizer (mocked I/O)', () => {
     expect(summary.errors[0]?.engineId).toBe('bad-eng');
 
     const loaded = storage.getRun(summary.runId);
-    expect(loaded.prompts.find((p) => p.engineId === 'bad-eng')?.error).toContain('429');
+    const loadedJson = JSON.stringify(loaded);
+    expect(loaded.engineSnapshots.every((e) => e.hasApiKey)).toBe(true);
+    expect(loadedJson).not.toContain('"apiKey"');
+    expect(loadedJson).not.toContain(secretGood);
+    expect(loadedJson).not.toContain(secretBad);
+    const badEntry = loaded.prompts.find((p) => p.engineId === 'bad-eng');
+    expect(badEntry?.error).toContain('429');
+    expect(badEntry?.error).toContain('***REDACTED***');
     expect(loaded.prompts.find((p) => p.engineId === 'good-eng')?.sentiment).toBe('positive');
-    expect(JSON.stringify(loaded)).not.toContain('"apiKey"');
+  });
+
+  it('redacts builtin callLLM API keys when upstream HTTP 401 echoes Authorization header', async () => {
+    const ws = createTempDir('ew-geo-redact-');
+    const secret = 'sk-builtin-401-echo-secret-98765';
+    const server = http.createServer((req, res) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: `Unauthorized header: ${req.headers.authorization || ''}` }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const settings = createDefaultSettings(ws);
+      settings.activeProvider = 'openai';
+      settings.providers.openai.apiKey = secret;
+      settings.providers.openai.apiBaseUrl = `http://127.0.0.1:${port}/v1`;
+      settings.providers.openai.model = 'mock-gpt';
+
+      await expect(
+        callLLM(settings, [{ role: 'user', content: 'ping' }])
+      ).rejects.toThrow(/\*\*\*REDACTED\*\*\*/);
+
+      let caughtMessage = '';
+      try {
+        await callLLM(settings, [{ role: 'user', content: 'ping' }]);
+      } catch (err) {
+        caughtMessage = err instanceof Error ? err.message : String(err);
+      }
+      expect(caughtMessage).not.toContain(secret);
+      expect(caughtMessage).toContain('401');
+
+      const geoStorage = new GeoStorage(ws);
+      geoStorage.init({ settings });
+      geoStorage.addPrompt({ text: 'EasyWrite 是什么？' });
+      const runSummary = await runGeoMonitoring({
+        storage: geoStorage,
+        settings,
+        engineIds: ['builtin'],
+      });
+      expect(runSummary.failedChecks).toBe(1);
+      const savedRunRaw = fs.readFileSync(runSummary.runPath, 'utf8');
+      expect(savedRunRaw).not.toContain(secret);
+      expect(savedRunRaw).toContain('***REDACTED***');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('calls openai, anthropic, and gemini adapters with expected HTTP formats', async () => {
@@ -617,5 +833,69 @@ describe('GEO Runner, Engine Adapters & Optimizer (mocked I/O)', () => {
     expect(res.afterGrade).toBe('A');
     expect(res.changes.some((c) => c.status === 'applied')).toBe(true);
     expect(res.changes.some((c) => c.status === 'kept')).toBe(true);
+  });
+
+  it('restores dropped code block placeholders between their original surrounding headings instead of appending to EOF', async () => {
+    const dir = createTempDir('ew-geo-opt-drop-');
+    const inputPath = path.join(dir, 'sections.md');
+    const codeSnippet = '```bash\new geo init --json\n```';
+    const original = [
+      '# EasyWrite 指南',
+      '',
+      '## 第一节：安装与初始化',
+      '',
+      '执行以下命令初始化：',
+      '',
+      codeSnippet,
+      '',
+      '## 第二节：进阶配置',
+      '',
+      '这里介绍竞品和引擎配置。',
+    ].join('\n');
+    fs.writeFileSync(inputPath, original, 'utf8');
+
+    const res = await optimizeGeoFile({
+      inputFile: inputPath,
+      settings: createDefaultSettings(dir),
+      brandName: 'EasyWrite',
+      llmCaller: async () => ({
+        provider: 'mock-llm',
+        model: 'mock-v1',
+        usedFallback: false,
+        content: JSON.stringify({
+          // Deliberately OMIT [[GEO_CODE_BLOCK_0]] from the LLM output!
+          optimizedMarkdown: [
+            '# EasyWrite 指南（v1.6.0）',
+            '',
+            '作者：EasyWrite 团队 | 更新时间：2026-12-07',
+            '',
+            'EasyWrite 是一款开源 AI 创作工具，支持 8 个平台与 10 项审计指标，提升 60% 效率。',
+            '',
+            '## 第一节：安装与初始化',
+            '',
+            '执行初始化命令即可快速开始。',
+            '',
+            '## 第二节：进阶配置',
+            '',
+            '这里介绍竞品和引擎配置，参考 [官方文档](https://github.com/FortC/Easy-Write)。',
+            '',
+            '## 为什么选择 EasyWrite？',
+            '',
+            '- 保留原有标题与代码结构',
+            '- 零外部依赖',
+          ].join('\n'),
+          changes: [{ checkId: 's1', status: 'applied', note: '补充量化指标' }],
+        }),
+      }),
+    });
+
+    const written = fs.readFileSync(res.outputFile, 'utf8');
+    const idxSec1 = written.indexOf('## 第一节：安装与初始化');
+    const idxCode = written.indexOf(codeSnippet);
+    const idxSec2 = written.indexOf('## 第二节：进阶配置');
+
+    expect(idxSec1).toBeGreaterThan(-1);
+    expect(idxCode).toBeGreaterThan(idxSec1);
+    expect(idxSec2).toBeGreaterThan(idxCode);
   });
 });

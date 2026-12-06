@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -438,5 +438,93 @@ describe('@easywrite/cli geo commands (smoke + end-to-end)', () => {
     );
     expect(missingFile.status).toBe(1);
     expect(missingFile.stderr).toContain('建议');
+
+    // All-failed geo run (builtin has no API key) -> exits with status 1, saves run with error, prints suggestion on stderr
+    runCliJson(['geo', 'init', '--json'], ws);
+    runCliJson(['geo', 'prompt', 'add', 'EasyWrite 是什么？', '--json'], ws);
+    const allFailed = spawnSync(
+      process.execPath,
+      [CLI_BIN, '--workspace', ws, 'geo', 'run', '--engine', 'builtin', '--json'],
+      { encoding: 'utf8' }
+    );
+    expect(allFailed.status).toBe(1);
+    expect(allFailed.stderr).toContain('建议');
+    const failedJson = JSON.parse(allFailed.stdout) as {
+      ok: boolean;
+      data: { runId: string; failedChecks: number; succeededChecks: number };
+    };
+    expect(failedJson.ok).toBe(false);
+    expect(failedJson.data.failedChecks).toBe(1);
+    expect(failedJson.data.succeededChecks).toBe(0);
+    expect(fs.existsSync(path.join(ws, 'geo', 'runs', `${failedJson.data.runId}.json`))).toBe(true);
+  });
+
+  it('redacts builtin Bearer API key from stdout, stderr, and runs/*.json when upstream returns 401 echoing Authorization', async () => {
+    const secret = 'sk-cli-401-probe-secret-xyz987654';
+    const echoServer = http.createServer((req, res) => {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: `Invalid token received in Authorization: ${req.headers.authorization || ''}`,
+          },
+        })
+      );
+    });
+    await new Promise<void>((resolve) => echoServer.listen(0, '127.0.0.1', () => resolve()));
+    activeServers.push(echoServer);
+    const addr = echoServer.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const ws = createTempDir('ew-cli-geo-401-');
+    runCliJson(['geo', 'init', '--json'], ws);
+    runCliJson(
+      [
+        'config',
+        'set',
+        '--provider',
+        'openai',
+        '--api-key',
+        secret,
+        '--base-url',
+        `http://127.0.0.1:${port}/v1`,
+        '--model',
+        'mock-gpt',
+        '--json',
+      ],
+      ws
+    );
+    runCliJson(['geo', 'prompt', 'add', 'EasyWrite 是什么？', '--json'], ws);
+
+    const procResult = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve) => {
+        const child = spawn(
+          process.execPath,
+          [CLI_BIN, '--workspace', ws, 'geo', 'run', '--engine', 'builtin', '--json'],
+          { stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8');
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+        });
+        child.on('close', (code) => resolve({ code, stdout, stderr }));
+      }
+    );
+
+    expect(procResult.code).toBe(1);
+    expect(procResult.stdout).not.toContain(secret);
+    expect(procResult.stderr).not.toContain(secret);
+    expect(procResult.stdout).toContain('***REDACTED***');
+
+    const runsDir = path.join(ws, 'geo', 'runs');
+    const runFiles = fs.readdirSync(runsDir).filter((f) => f.endsWith('.json'));
+    expect(runFiles.length).toBe(1);
+    const runFileContent = fs.readFileSync(path.join(runsDir, runFiles[0]), 'utf8');
+    expect(runFileContent).not.toContain(secret);
+    expect(runFileContent).toContain('***REDACTED***');
   });
 });
