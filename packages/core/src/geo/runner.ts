@@ -1,8 +1,9 @@
+import { getActiveAIConfig } from '../ai.js';
 import { generateId } from '../storage.js';
 import type { AppSettings } from '../types.js';
 import { analyzeGeoAnswer, computeShareOfVoice } from './analyzer.js';
 import { queryGeoEngine, type GeoEngineQueryResult } from './engines.js';
-import { GeoStorage, sanitizeGeoEngine } from './storage.js';
+import { GeoStorage, resolveEngineApiKey, sanitizeGeoEngine } from './storage.js';
 import {
   GeoError,
   type GeoEngine,
@@ -40,6 +41,19 @@ export interface RunGeoMonitoringSummary {
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
+}
+
+function redactSecrets(text: string, secrets: Array<string | undefined>): string {
+  let out = text;
+  for (const rawSecret of secrets) {
+    const trimmed = rawSecret?.trim();
+    if (!trimmed || trimmed.length < 4) continue;
+    out = out.split(trimmed).join('***REDACTED***');
+    if (rawSecret && rawSecret !== trimmed && rawSecret.length >= 4) {
+      out = out.split(rawSecret).join('***REDACTED***');
+    }
+  }
+  return out;
 }
 
 export async function runGeoMonitoring(
@@ -115,12 +129,22 @@ export async function runGeoMonitoring(
         });
         entries.push(analyzed);
       } catch (err) {
-        const message =
+        const rawMessage =
           err instanceof GeoError
             ? `${err.message}（${err.suggestion}）`
             : err instanceof Error
               ? err.message
               : String(err);
+        const activeAiKey = options.settings ? getActiveAIConfig(options.settings).apiKey : undefined;
+        const providerKeys = options.settings
+          ? Object.values(options.settings.providers || {}).map((p) => p?.apiKey)
+          : [];
+        const message = redactSecrets(rawMessage, [
+          resolveEngineApiKey(engine),
+          engine.apiKey,
+          activeAiKey,
+          ...providerKeys,
+        ]);
         entries.push({
           promptId: prompt.id,
           promptText: prompt.text,

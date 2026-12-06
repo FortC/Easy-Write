@@ -40,6 +40,16 @@ export function isAIConfigured(config: AIProviderConfig): boolean {
   return Boolean(config.apiKey && config.apiKey.trim().length > 4);
 }
 
+function redactSecret(text: string, secret?: string): string {
+  const trimmed = secret?.trim();
+  if (!trimmed || trimmed.length < 4) return text;
+  let out = text.split(trimmed).join('***REDACTED***');
+  if (secret && secret !== trimmed && secret.length >= 4) {
+    out = out.split(secret).join('***REDACTED***');
+  }
+  return out;
+}
+
 export async function testAIConnection(
   settings: AppSettings
 ): Promise<{ ok: boolean; provider: string; model: string; latencyMs: number; message: string }> {
@@ -135,7 +145,7 @@ export async function callLLM(
     });
 
     if (!res.ok) {
-      const errText = await res.text();
+      const errText = redactSecret(await res.text(), cfg.apiKey);
       throw new Error(`Anthropic API 请求失败 (${res.status}): ${errText.slice(0, 300)}`);
     }
 
@@ -166,7 +176,7 @@ export async function callLLM(
   });
 
   if (!res.ok) {
-    const errText = await res.text();
+    const errText = redactSecret(await res.text(), cfg.apiKey);
     throw new Error(`${cfg.name} API 请求失败 (${res.status}): ${errText.slice(0, 300)}`);
   }
 
