@@ -502,6 +502,43 @@ describe('GEO Run Analyzer pure functions (mentions, citations, sentiment, SoV)'
     expect(entryMixed.mentions[0].firstPosition).toBeLessThan(entryMixed.answer.length);
     expect(entryMixed.citations.map((c) => c.domain)).toEqual(['before.example.com']);
   });
+
+  it('drops incomplete URL cut across the 8000-char truncation boundary and rejects dotless hostnames', () => {
+    // Exact repro: 7990 'y' + space + URL -> cut right at "https://g"
+    const midHostCut =
+      'y'.repeat(7990) + ' https://github.com/FortC/Easy-Write/blob/main/README.md';
+    const entryHostCut = analyzeGeoAnswer({
+      promptId: 'prm_url_cut_host',
+      engineId: 'chatgpt',
+      rawAnswer: midHostCut,
+      brand,
+      competitors,
+    });
+    expect(entryHostCut.truncated).toBe(true);
+    expect(entryHostCut.answer.endsWith('https://g')).toBe(true);
+    expect(entryHostCut.citations).toEqual([]);
+
+    // Mid-path cut: domain itself has a dot, but URL path is cut mid-token at char 8000
+    const midPathCut =
+      'y'.repeat(7970) + ' https://github.com/FortC/Easy-Write/blob/main/README.md';
+    const entryPathCut = analyzeGeoAnswer({
+      promptId: 'prm_url_cut_path',
+      engineId: 'chatgpt',
+      rawAnswer: midPathCut,
+      brand,
+      competitors,
+    });
+    expect(entryPathCut.truncated).toBe(true);
+    expect(entryPathCut.citations).toEqual([]);
+
+    // Direct extractCitations rejects dotless hostnames while keeping valid domains
+    const filtered = extractCitations(
+      '残缺链接 https://g 与本地 http://localhost:3000/api 以及有效链接 https://github.com/FortC/Easy-Write'
+    );
+    expect(filtered).toEqual([
+      { url: 'https://github.com/FortC/Easy-Write', domain: 'github.com' },
+    ]);
+  });
 });
 
 describe('GEO Report Aggregation & Period-over-Period Delta', () => {

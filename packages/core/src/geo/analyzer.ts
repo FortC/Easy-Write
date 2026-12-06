@@ -227,6 +227,18 @@ function cleanTrailingUrlPunctuation(rawUrl: string): string {
   return url;
 }
 
+function stripTrailingTruncatedUrl(answer: string, rawAnswer: string): string {
+  if (rawAnswer.length <= answer.length) return answer;
+  const nextChar = rawAnswer[answer.length];
+  if (!nextChar || /[\s<>()[\]"'`，。！？；：、》）】]/.test(nextChar)) {
+    return answer;
+  }
+  return answer.replace(
+    /(?:\[[^\]]*\]\()?https?:\/\/[^\s<>()[\]"'`，。！？；：、》）】]*$/i,
+    ''
+  );
+}
+
 export function extractCitations(
   answer: string,
   extraCitations: string[] = []
@@ -262,10 +274,11 @@ export function extractCitations(
     try {
       const parsed = new URL(cleaned);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const domain = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+      if (!domain.includes('.') || domain.startsWith('.') || domain.endsWith('.')) continue;
       const normalizedUrl = parsed.href.replace(/\/$/, parsed.pathname === '/' ? '' : '/');
       if (seenUrls.has(normalizedUrl)) continue;
       seenUrls.add(normalizedUrl);
-      const domain = parsed.hostname.replace(/^www\./i, '').toLowerCase();
       citations.push({ url: cleaned, domain });
     } catch {
       // Ignore malformed URLs
@@ -397,7 +410,10 @@ export function analyzeGeoAnswer(params: {
     params.competitors
   );
   const sentiment = analyzeBrandSentiment(answer, params.brand, params.competitors);
-  const citations = extractCitations(answer, params.extraCitations || []);
+  const citationSourceText = truncated
+    ? stripTrailingTruncatedUrl(answer, params.rawAnswer)
+    : answer;
+  const citations = extractCitations(citationSourceText, params.extraCitations || []);
 
   return {
     promptId: params.promptId,
