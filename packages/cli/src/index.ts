@@ -5,14 +5,24 @@ import { Command } from 'commander';
 import {
   adaptContentForPlatform,
   analyzeProject,
+  auditGeoFile,
+  buildGeoHistory,
+  buildGeoReport,
+  formatGeoReportMarkdown,
   generateId,
   generateNovelBlueprint,
   generateNovelChapterText,
   generatePlatformArticleVariant,
+  GeoError,
+  GeoStorage,
+  optimizeGeoFile,
   PLATFORM_LIST,
   PLATFORMS,
   pushToWeChatOfficialDraft,
   renderMarkdownToWeChatHtml,
+  runGeoMonitoring,
+  sanitizeGeoConfig,
+  sanitizeGeoEngine,
   sendFeishuCard,
   summarizeNovelChapter,
   WorkspaceStorage,
@@ -125,6 +135,52 @@ function printError(opts: GlobalOpts, command: string, error: unknown): never {
   process.exit(1);
 }
 
+function getGeoOpts(cmdOpts?: { json?: boolean }): GlobalOpts {
+  const root = program.opts<GlobalOpts>();
+  return {
+    ...root,
+    json: Boolean(root.json || cmdOpts?.json),
+  };
+}
+
+function printGeoError(
+  opts: GlobalOpts,
+  command: string,
+  error: unknown,
+  fallbackSuggestion = '请运行 ew geo --help 查看命令用法与参数说明。',
+  extraData?: unknown
+): never {
+  const message = error instanceof Error ? error.message : String(error);
+  const suggestion = error instanceof GeoError ? error.suggestion : fallbackSuggestion;
+  if (opts.json) {
+    process.stdout.write(
+      JSON.stringify(
+        {
+          ok: false,
+          command,
+          error: message,
+          suggestion,
+          ...(extraData !== undefined ? { data: extraData } : {}),
+          timestamp: new Date().toISOString(),
+        },
+        null,
+        2
+      ) + '\n'
+    );
+  }
+  process.stderr.write(`Error [${command}]: ${message}\n建议：${suggestion}\n`);
+  process.exit(1);
+}
+
+function collectRepeatableValues(value: string, previous?: string[]): string[] {
+  const prev = Array.isArray(previous) ? previous : [];
+  const items = value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...prev, ...items];
+}
+
 import pkg from '../package.json';
 
 const CLI_VERSION = pkg.version || '1.0.0';
@@ -226,6 +282,15 @@ program
         'easywrite schedule list / add --title <t> --date <iso> --platforms csdn,zhihu --json',
         'easywrite swarm profiles / missions / dispatch --topic <t> --platforms csdn,zhihu,wechat [--engine picoclaw|claude|builtin_ai] --json',
         'easywrite notify feishu [--title <t>] --json',
+        'easywrite geo init --json',
+        'easywrite geo config get|set|engine add|engine list --json',
+        'easywrite geo prompt add|list|remove|import|export --json',
+        'easywrite geo run [--engine <id,id>] [--tag <t>] --json',
+        'easywrite geo audit <file.md> --json',
+        'easywrite geo optimize <file.md> [--out <file>] --json',
+        'easywrite geo report [--run <runId>] [--format md|json]',
+        'easywrite geo history [--limit <n>] --json',
+        'easywrite geo show <runId> --json',
       ],
       safetyPolicy: '草稿推送仅执行保存草稿动作，绝不自动公开发布，绝不绕过平台人机校验。',
     };
@@ -1173,6 +1238,562 @@ notifyCmd
       printResult(opts, 'notify.feishu', storage, res);
     } catch (err) {
       printError(opts, 'notify.feishu', err);
+    }
+  });
+
+// ===== 13. GEO (Generative Engine Optimization) =====
+const geoCmd = program
+  .command('geo')
+  .description('GEO（Generative Engine Optimization）AI 搜索可见度监控、内容审计、优化与报告');
+
+geoCmd
+  .command('init')
+  .description('初始化工作空间 geo/ 目录与默认配置（含 builtin 内置引擎）')
+  .option('--force', '覆盖已有配置并重置为空 Prompts 列表', false)
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { force?: boolean; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const res = geoStorage.init({ force: cmdOpts.force, settings: storage.getSettings() });
+      printResult(opts, 'geo.init', storage, res, () =>
+        [
+          res.created ? `已初始化 GEO 工作目录：${res.geoDir}` : `GEO 目录已存在（保留现有配置）：${res.geoDir}`,
+          `主品牌：${res.config.brand.name}${res.config.brand.aliases.length > 0 ? `（别名：${res.config.brand.aliases.join('、')}）` : ''}`,
+          `已配置引擎：${res.config.engines.map((e) => `${e.id}(${e.type}:${e.model})`).join(', ')}`,
+          `下一步：运行 ew geo prompt add "你的品牌是什么？" 添加追踪 Prompt`,
+        ].join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.init', err);
+    }
+  });
+
+const geoConfigCmd = geoCmd.command('config').description('读取或更新 GEO 品牌、竞品与监控引擎配置');
+
+geoConfigCmd
+  .command('get')
+  .description('查看当前 GEO 配置（自动隐藏 API Key）')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const pub = sanitizeGeoConfig(geoStorage.getConfig(), storage.getSettings());
+      printResult(opts, 'geo.config.get', storage, pub, () =>
+        [
+          `主品牌：${pub.brand.name}`,
+          `别名：${pub.brand.aliases.length > 0 ? pub.brand.aliases.join('、') : '(无)'}`,
+          `域名：${pub.brand.domain || '(未设置)'}`,
+          `竞品 (${pub.competitors.length})：${pub.competitors.length > 0 ? pub.competitors.map((c) => c.name).join('、') : '(无)'}`,
+          `语言：${pub.settings?.language || 'zh-CN'}`,
+          `引擎 (${pub.engines.length})：`,
+          ...pub.engines.map(
+            (e) =>
+              `  - ${e.id.padEnd(12)} [${e.type}] model=${e.model}${e.apiKeyEnv ? ` env=${e.apiKeyEnv}` : ''} key=${e.hasApiKey ? 'ready' : 'missing'}`
+          ),
+        ].join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.config.get', err);
+    }
+  });
+
+geoConfigCmd
+  .command('set')
+  .description('更新 GEO 监控的主品牌、别名、竞品或域名')
+  .option('--brand <name>', '主品牌名称')
+  .option('--alias <alias>', '品牌别名（可多次传入或逗号分隔）', collectRepeatableValues)
+  .option('--competitor <name>', '竞品名称（可多次传入或逗号分隔）', collectRepeatableValues)
+  .option('--domain <domain>', '品牌官方域名，如 easywrite.dev')
+  .option('--language <lang>', '监控问答语言偏好，如 zh-CN / en-US')
+  .option('--json', '输出严格机器可读 JSON')
+  .action(
+    (cmdOpts: {
+      brand?: string;
+      alias?: string[];
+      competitor?: string[];
+      domain?: string;
+      language?: string;
+      json?: boolean;
+    }) => {
+      const opts = getGeoOpts(cmdOpts);
+      const storage = getStorage(opts);
+      try {
+        if (
+          cmdOpts.brand === undefined &&
+          cmdOpts.alias === undefined &&
+          cmdOpts.competitor === undefined &&
+          cmdOpts.domain === undefined &&
+          cmdOpts.language === undefined
+        ) {
+          throw new GeoError(
+            '未提供任何需要更新的配置项',
+            '请至少指定 --brand / --alias / --competitor / --domain / --language 之一，例如：ew geo config set --brand EasyWrite --competitor Notion'
+          );
+        }
+        const geoStorage = new GeoStorage(storage.workspaceDir);
+        const updated = geoStorage.updateConfig({
+          brand: cmdOpts.brand,
+          aliases: cmdOpts.alias,
+          competitors: cmdOpts.competitor,
+          domain: cmdOpts.domain,
+          language: cmdOpts.language,
+        });
+        const pub = sanitizeGeoConfig(updated, storage.getSettings());
+        printResult(opts, 'geo.config.set', storage, pub, () =>
+          [
+            `已更新 GEO 配置：主品牌「${pub.brand.name}」`,
+            `别名：${pub.brand.aliases.length > 0 ? pub.brand.aliases.join('、') : '(无)'}`,
+            `域名：${pub.brand.domain || '(未设置)'}`,
+            `竞品：${pub.competitors.length > 0 ? pub.competitors.map((c) => c.name).join('、') : '(无)'}`,
+          ].join('\n')
+        );
+      } catch (err) {
+        printGeoError(opts, 'geo.config.set', err);
+      }
+    }
+  );
+
+const geoEngineCmd = geoConfigCmd.command('engine').description('管理 GEO 监控模型引擎（openai/anthropic/gemini/builtin）');
+
+geoEngineCmd
+  .command('add')
+  .description('新增或更新一个 GEO 监控引擎（通过环境变量绑定 API Key，绝不明文输出密钥）')
+  .requiredOption('--id <id>', '引擎唯一标识，如 chatgpt / perplexity / gemini / grok')
+  .requiredOption('--type <type>', '引擎协议类型：openai | anthropic | gemini | builtin')
+  .option('--base-url <url>', '自定义 API Base URL（OpenAI 兼容接口如 Perplexity/Grok/Ollama 可自定义）')
+  .requiredOption('--model <model>', '模型名称，如 gpt-4o / sonar-pro / claude-sonnet-4-20250514 / gemini-2.5-flash')
+  .option('--label <label>', '引擎展示名称（默认与 id 相同）')
+  .option('--api-key-env <envName>', '存放 API Key 的环境变量名，如 OPENAI_API_KEY')
+  .option('--json', '输出严格机器可读 JSON')
+  .action(
+    (cmdOpts: {
+      id: string;
+      type: string;
+      baseUrl?: string;
+      model: string;
+      label?: string;
+      apiKeyEnv?: string;
+      json?: boolean;
+    }) => {
+      const opts = getGeoOpts(cmdOpts);
+      const storage = getStorage(opts);
+      try {
+        const geoStorage = new GeoStorage(storage.workspaceDir);
+        const engine = geoStorage.upsertEngine({
+          id: cmdOpts.id,
+          type: cmdOpts.type,
+          baseUrl: cmdOpts.baseUrl,
+          model: cmdOpts.model,
+          label: cmdOpts.label,
+          apiKeyEnv: cmdOpts.apiKeyEnv,
+        });
+        const safe = sanitizeGeoEngine(engine, storage.getSettings());
+        printResult(opts, 'geo.config.engine.add', storage, safe, () =>
+          `已保存 GEO 引擎：${safe.id} (${safe.label}) [${safe.type}] model=${safe.model}${safe.baseUrl ? ` baseUrl=${safe.baseUrl}` : ''}${safe.apiKeyEnv ? ` apiKeyEnv=${safe.apiKeyEnv}` : ''} key=${safe.hasApiKey ? 'ready' : 'missing'}`
+        );
+      } catch (err) {
+        printGeoError(opts, 'geo.config.engine.add', err);
+      }
+    }
+  );
+
+geoEngineCmd
+  .command('list')
+  .description('列出当前配置的所有 GEO 监控引擎（隐藏 API Key）')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const engines = geoStorage.listEngines(storage.getSettings());
+      printResult(opts, 'geo.config.engine.list', storage, engines, () =>
+        engines.length === 0
+          ? '尚未配置任何 GEO 引擎'
+          : engines
+              .map(
+                (e) =>
+                  `${e.id.padEnd(14)} ${e.type.padEnd(10)} ${e.model.padEnd(24)} key=${e.hasApiKey ? 'ready' : 'missing'}${e.apiKeyEnv ? ` (${e.apiKeyEnv})` : ''}${e.baseUrl ? `  ${e.baseUrl}` : ''}`
+              )
+              .join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.config.engine.list', err);
+    }
+  });
+
+const geoPromptCmd = geoCmd.command('prompt').description('管理用于 AI 搜索可见度监控的追踪 Prompt');
+
+geoPromptCmd
+  .command('add <text>')
+  .description('新增一条监控 Prompt')
+  .option('--tag <tag>', '分类标签（可重复传入或逗号分隔）', collectRepeatableValues, [])
+  .option('--disabled', '添加为禁用状态（默认启用）', false)
+  .option('--json', '输出严格机器可读 JSON')
+  .action((text: string, cmdOpts: { tag?: string[]; disabled?: boolean; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const created = geoStorage.addPrompt({
+        text,
+        tags: cmdOpts.tag || [],
+        enabled: !cmdOpts.disabled,
+      });
+      printResult(opts, 'geo.prompt.add', storage, created, () =>
+        `已添加 Prompt：${created.id}  "${created.text}"${created.tags.length > 0 ? `  [${created.tags.join(', ')}]` : ''}`
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.prompt.add', err);
+    }
+  });
+
+geoPromptCmd
+  .command('list')
+  .description('列出已配置的全部监控 Prompt')
+  .option('--tag <tag>', '仅列出指定标签的 Prompt')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { tag?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const list = geoStorage.listPrompts({ tag: cmdOpts.tag });
+      printResult(opts, 'geo.prompt.list', storage, list, () =>
+        list.length === 0
+          ? '暂无监控 Prompt（使用 ew geo prompt add "<问题>" 添加）'
+          : list
+              .map(
+                (p) =>
+                  `${p.id}  [${p.enabled ? 'ON ' : 'OFF'}]  ${p.text}${p.tags.length > 0 ? `  (${p.tags.join(',')})` : ''}`
+              )
+              .join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.prompt.list', err);
+    }
+  });
+
+geoPromptCmd
+  .command('remove <id>')
+  .description('按 ID 删除一条监控 Prompt')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((id: string, cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const removed = geoStorage.removePrompt(id);
+      printResult(opts, 'geo.prompt.remove', storage, { removed }, () =>
+        `已删除 Prompt：${removed.id}  "${removed.text}"`
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.prompt.remove', err);
+    }
+  });
+
+geoPromptCmd
+  .command('import <file>')
+  .description('从 JSON 文件导入监控 Prompt 列表')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((file: string, cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const res = geoStorage.importPromptsFromFile(file);
+      printResult(opts, 'geo.prompt.import', storage, res, () =>
+        `已导入 Prompt（新增 ${res.imported} 条，更新 ${res.updated} 条，当前总计 ${res.total} 条）：${res.filePath}`
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.prompt.import', err);
+    }
+  });
+
+geoPromptCmd
+  .command('export <file>')
+  .description('将当前监控 Prompt 列表导出为 JSON 文件')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((file: string, cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const res = geoStorage.exportPromptsToFile(file);
+      printResult(opts, 'geo.prompt.export', storage, res, () =>
+        `已导出 ${res.count} 条 Prompt 至：${res.filePath}`
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.prompt.export', err);
+    }
+  });
+
+geoCmd
+  .command('run')
+  .description('执行一轮多引擎可见度监控，分析品牌提及、竞品 SoV、引用来源与情感，保存 run 快照')
+  .option('--engine <ids>', '逗号分隔的引擎 ID 列表（省略则使用全部已配置引擎）')
+  .option('--tag <tag>', '仅运行指定标签的 Prompt')
+  .option('--json', '输出严格机器可读 JSON')
+  .action(async (cmdOpts: { engine?: string; tag?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const engineIds = cmdOpts.engine
+        ? cmdOpts.engine
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
+      const summary = await runGeoMonitoring({
+        storage: geoStorage,
+        settings: storage.getSettings(),
+        engineIds,
+        tag: cmdOpts.tag,
+      });
+
+      if (summary.totalChecks > 0 && summary.succeededChecks === 0) {
+        const firstErr = summary.errors[0]?.error || '引擎调用全部失败';
+        printGeoError(
+          opts,
+          'geo.run',
+          `本轮监控全部 ${summary.failedChecks} 条请求均失败（runId: ${summary.runId}）：${firstErr}`,
+          '请检查引擎 API Key 或网络连通性；内置引擎请运行 ew config set --provider <provider> --api-key <key>，外部引擎请检查对应环境变量。',
+          summary
+        );
+      }
+
+      printResult(opts, 'geo.run', storage, summary, () =>
+        [
+          `GEO 监控完成：${summary.runId}`,
+          `品牌：${summary.brand} | 引擎：${summary.engineIds.join(', ')}`,
+          `完成度：${summary.succeededChecks}/${summary.totalChecks} 成功${summary.failedChecks > 0 ? `（${summary.failedChecks} 条失败，已记录在 error 字段）` : ''}`,
+          `品牌提及率：${summary.mentionRatePct}%（${summary.mentionCount}/${summary.succeededChecks}） | 主品牌 SoV：${summary.primaryShareOfVoicePct}%`,
+          `运行记录已保存：${summary.runPath}`,
+          `下一步查看报告：ew geo report --run ${summary.runId}`,
+        ].join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.run', err);
+    }
+  });
+
+geoCmd
+  .command('audit <file>')
+  .description('对本地 Markdown 文档执行 10 项确定性 GEO 内容审计（0-100 分 + 逐项证据与建议）')
+  .option('--brand <name>', '可选指定主品牌名（默认读取 geo/config.json）')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((file: string, cmdOpts: { brand?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const cfg = geoStorage.getConfigOrNull();
+      const brandName = cmdOpts.brand || cfg?.brand.name;
+      const brandAliases = cmdOpts.brand ? [] : cfg?.brand.aliases || [];
+      const result = auditGeoFile(file, { brandName, brandAliases });
+
+      printResult(opts, 'geo.audit', storage, result, () => {
+        const lines = [
+          `GEO 内容审计结果：${result.file}`,
+          `总分：${result.score}/100（等级 ${result.grade}）`,
+          '',
+          ...result.checks.map((c) => {
+            const mark = c.passed ? '✓' : '✗';
+            const base = `[${mark}] ${c.id.padEnd(3)} ${c.title} (${c.passed ? c.weight : 0}/${c.weight}) — ${c.evidence}`;
+            return c.passed ? base : `${base}\n      建议：${c.suggestion}`;
+          }),
+        ];
+        return lines.join('\n');
+      });
+    } catch (err) {
+      printGeoError(opts, 'geo.audit', err);
+    }
+  });
+
+geoCmd
+  .command('optimize <file>')
+  .description('基于 GEO 审计未通过项调用 AI 改写 Markdown（保留标题层级与代码块），输出新文件与逐条变更说明')
+  .option('--out <file>', '输出文件路径（默认 <file>.geo.md）')
+  .option('--brand <name>', '可选指定主品牌名（默认读取 geo/config.json）')
+  .option('--json', '输出严格机器可读 JSON')
+  .action(async (file: string, cmdOpts: { out?: string; brand?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const cfg = geoStorage.getConfigOrNull();
+      const brandName = cmdOpts.brand || cfg?.brand.name;
+      const brandAliases = cmdOpts.brand ? [] : cfg?.brand.aliases || [];
+      const result = await optimizeGeoFile({
+        inputFile: file,
+        outFile: cmdOpts.out,
+        settings: storage.getSettings(),
+        brandName,
+        brandAliases,
+      });
+
+      const outputPayload = {
+        inputFile: result.inputFile,
+        outputFile: result.outputFile,
+        beforeScore: result.beforeScore,
+        beforeGrade: result.beforeGrade,
+        afterScore: result.afterScore,
+        afterGrade: result.afterGrade,
+        provider: result.provider,
+        model: result.model,
+        changes: result.changes,
+      };
+
+      printResult(opts, 'geo.optimize', storage, outputPayload, () =>
+        [
+          `GEO 内容优化完成：${result.inputFile} -> ${result.outputFile}`,
+          `审计得分变化：${result.beforeScore} (${result.beforeGrade}) -> ${result.afterScore} (${result.afterGrade})`,
+          `使用模型：${result.provider} / ${result.model}`,
+          '',
+          '逐条建议处理结果：',
+          ...result.changes.map(
+            (ch) => `  [${ch.status.padEnd(7)}] ${ch.checkId.padEnd(3)} ${ch.title} — ${ch.note}`
+          ),
+        ].join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.optimize', err);
+    }
+  });
+
+geoCmd
+  .command('report')
+  .description('生成 GEO 可见度报告（默认取最新一轮并计算环比上一轮变化，同时归档至 geo/reports/）')
+  .option('--run <runId>', '指定单轮 runId（省略则自动取最新一轮）')
+  .option('--format <format>', '输出格式：md | json', 'md')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { run?: string; format?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const format = (cmdOpts.format || 'md').toLowerCase();
+      if (format !== 'md' && format !== 'json') {
+        throw new GeoError(
+          `不支持的报告格式：「${cmdOpts.format}」`,
+          '请使用 --format md 或 --format json。'
+        );
+      }
+
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const runs = geoStorage.listRuns();
+      if (runs.length === 0) {
+        throw new GeoError(
+          '当前没有任何 GEO 监控运行记录',
+          '请先执行 ew geo run 运行至少一轮监控后再生成报告。'
+        );
+      }
+
+      const currentRun = cmdOpts.run ? geoStorage.getRun(cmdOpts.run) : runs[0];
+      const currentIdx = runs.findIndex((r) => r.id === currentRun.id);
+      const previousRun = currentIdx >= 0 && currentIdx + 1 < runs.length ? runs[currentIdx + 1] : null;
+
+      const report = buildGeoReport(currentRun, previousRun);
+      const markdown = formatGeoReportMarkdown(report);
+
+      const savedPath = geoStorage.saveReportArtifact(
+        currentRun.id,
+        format === 'json' ? 'json' : 'md',
+        format === 'json' ? JSON.stringify(report, null, 2) + '\n' : markdown
+      );
+
+      if (format === 'json') {
+        printResult({ ...opts, json: true }, 'geo.report', storage, {
+          ...report,
+          reportPath: savedPath,
+        });
+      } else if (opts.json) {
+        printResult(opts, 'geo.report', storage, {
+          ...report,
+          markdown,
+          reportPath: savedPath,
+        });
+      } else {
+        process.stdout.write(markdown);
+      }
+    } catch (err) {
+      printGeoError(opts, 'geo.report', err);
+    }
+  });
+
+geoCmd
+  .command('history')
+  .description('查看历史 GEO 监控运行列表（ID、时间、提及率、Share of Voice）')
+  .option('--limit <n>', '最多返回最近 N 条记录')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((cmdOpts: { limit?: string; json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      let limit: number | undefined;
+      if (cmdOpts.limit !== undefined) {
+        limit = Number(cmdOpts.limit);
+        if (!Number.isInteger(limit) || limit <= 0) {
+          throw new GeoError(
+            `无效的 --limit 参数：「${cmdOpts.limit}」`,
+            '请传入正整数，例如：ew geo history --limit 10'
+          );
+        }
+      }
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const history = buildGeoHistory(geoStorage.listRuns(), limit);
+      printResult(opts, 'geo.history', storage, history, () =>
+        history.length === 0
+          ? '暂无 GEO 监控历史记录（运行 ew geo run 开始首次监控）'
+          : [
+              'RUN ID                     时间                      提及率    SoV       成功/总计  引擎',
+              ...history.map(
+                (h) =>
+                  `${h.id.padEnd(26)} ${h.createdAt.slice(0, 19).padEnd(24)} ${`${h.mentionRatePct}%`.padEnd(9)} ${`${h.shareOfVoicePct}%`.padEnd(9)} ${`${h.succeededChecks}/${h.totalChecks}`.padEnd(10)} ${h.engineIds.join(',')}`
+              ),
+            ].join('\n')
+      );
+    } catch (err) {
+      printGeoError(opts, 'geo.history', err);
+    }
+  });
+
+geoCmd
+  .command('show <runId>')
+  .description('查看单轮 GEO 监控的完整原始与分析结果')
+  .option('--json', '输出严格机器可读 JSON')
+  .action((runId: string, cmdOpts: { json?: boolean }) => {
+    const opts = getGeoOpts(cmdOpts);
+    const storage = getStorage(opts);
+    try {
+      const geoStorage = new GeoStorage(storage.workspaceDir);
+      const run = geoStorage.getRun(runId);
+      printResult(opts, 'geo.show', storage, run, () => {
+        const lines = [
+          `GEO Run：${run.id}`,
+          `时间：${run.createdAt}`,
+          `主品牌：${run.brandSnapshot.name} | 引擎：${run.engineIds.join(', ')}`,
+          `明细 (${run.prompts.length} 条)：`,
+        ];
+        for (const p of run.prompts) {
+          if (p.error) {
+            lines.push(`  [ERR] ${p.promptId} × ${p.engineId} — ${p.error}`);
+          } else {
+            const mentioned = p.mentions.some((m) => m.isPrimary) ? '提及' : '未提及';
+            lines.push(
+              `  [OK ] ${p.promptId} × ${p.engineId} | ${mentioned} | sentiment=${p.sentiment} | citations=${p.citations.length} | competitors=${p.competitorsMentioned.join(',') || '无'}`
+            );
+          }
+        }
+        return lines.join('\n');
+      });
+    } catch (err) {
+      printGeoError(opts, 'geo.show', err);
     }
   });
 
