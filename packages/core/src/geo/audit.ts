@@ -264,7 +264,7 @@ function checkS4EntityDefinition(
 ): GeoAuditCheck {
   const candidates = inferEntityCandidates(parsed, options);
   // Look primarily at body after the first H1 line so H1 itself doesn't bypass a prose definition
-  const bodyAfterH1 = parsed.prosePlain.replace(/^#\s+[^\n]*\n?/, '').trim();
+  const bodyAfterH1 = parsed.prosePlain.replace(/^\s*#\s+[^\n]*\n?/, '').trim();
   const searchSpace = bodyAfterH1 || parsed.prosePlain;
 
   const defPattern =
