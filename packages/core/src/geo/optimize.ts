@@ -24,23 +24,56 @@ export function resolveDefaultGeoOutPath(inputFile: string): string {
   return `${inputFile}.geo.md`;
 }
 
+interface CodeBlockAnchor {
+  token: string;
+  original: string;
+  prevHeading: string | null;
+  nextHeading: string | null;
+  relativeRatio: number;
+}
+
 interface MaskedCodeBlocks {
   masked: string;
-  blocks: Array<{ token: string; original: string }>;
+  blocks: CodeBlockAnchor[];
+}
+
+function normalizeHeadingForMatch(text: string): string {
+  return text
+    .replace(/^#+\s*/, '')
+    .replace(/\s*#+$/, '')
+    .replace(/^(?:\d+(?:\.\d+)*|[一二三四五六七八九十]+)[.\s、）):-]+/, '')
+    .replace(/[？?！!：:]+$/, '')
+    .trim()
+    .toLowerCase();
+}
+
+function headingsMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const na = normalizeHeadingForMatch(a);
+  const nb = normalizeHeadingForMatch(b);
+  if (!na || !nb) return false;
+  return na === nb || (na.length >= 4 && nb.length >= 4 && (na.includes(nb) || nb.includes(na)));
 }
 
 /**
- * 保护所有围栏代码块不被 LLM 改动
+ * 保护所有围栏代码块不被 LLM 改动，同时记录每个代码块在原文中的前后标题锚点与相对位置
  */
 function maskFencedCodeBlocks(markdown: string): MaskedCodeBlocks {
   const normalized = markdown.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const outLines: string[] = [];
-  const blocks: Array<{ token: string; original: string }> = [];
+  const rawBlocks: Array<{
+    token: string;
+    original: string;
+    maskedLineIdx: number;
+    prevHeading: string | null;
+  }> = [];
 
   let inFence = false;
   let fenceChar = '';
   let currentBlock: string[] = [];
+  let lastHeading: string | null = null;
 
   for (const line of lines) {
     const m = line.match(/^\s*(`{3,}|~{3,})/);
@@ -53,8 +86,13 @@ function maskFencedCodeBlocks(markdown: string): MaskedCodeBlocks {
       }
       if (m[1][0] === fenceChar) {
         currentBlock.push(line);
-        const token = `[[GEO_CODE_BLOCK_${blocks.length}]]`;
-        blocks.push({ token, original: currentBlock.join('\n') });
+        const token = `[[GEO_CODE_BLOCK_${rawBlocks.length}]]`;
+        rawBlocks.push({
+          token,
+          original: currentBlock.join('\n'),
+          maskedLineIdx: outLines.length,
+          prevHeading: lastHeading,
+        });
         outLines.push(token);
         inFence = false;
         fenceChar = '';
@@ -65,6 +103,10 @@ function maskFencedCodeBlocks(markdown: string): MaskedCodeBlocks {
     if (inFence) {
       currentBlock.push(line);
     } else {
+      const hm = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+      if (hm) {
+        lastHeading = hm[2].trim();
+      }
       outLines.push(line);
     }
   }
@@ -74,26 +116,166 @@ function maskFencedCodeBlocks(markdown: string): MaskedCodeBlocks {
     outLines.push(...currentBlock);
   }
 
+  // Resolve nextHeading and relativeRatio for each block
+  const totalLines = Math.max(1, outLines.length);
+  const blocks: CodeBlockAnchor[] = rawBlocks.map((rb) => {
+    let nextHeading: string | null = null;
+    for (let i = rb.maskedLineIdx + 1; i < outLines.length; i += 1) {
+      const hm = outLines[i].match(/^(#{1,6})\s+(.+?)\s*#*$/);
+      if (hm) {
+        nextHeading = hm[2].trim();
+        break;
+      }
+    }
+    return {
+      token: rb.token,
+      original: rb.original,
+      prevHeading: rb.prevHeading,
+      nextHeading,
+      relativeRatio: rb.maskedLineIdx / totalLines,
+    };
+  });
+
   return { masked: outLines.join('\n'), blocks };
 }
 
-function unmaskFencedCodeBlocks(
-  text: string,
-  blocks: Array<{ token: string; original: string }>
-): string {
-  let out = text;
-  const missing: string[] = [];
+function collectHeadingsWithLines(
+  lines: string[]
+): Array<{ lineIdx: number; text: string }> {
+  const headings: Array<{ lineIdx: number; text: string }> = [];
+  let inFence = false;
+  let fenceChar = '';
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fm = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+      } else if (fm[1][0] === fenceChar) {
+        inFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    const hm = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (hm) {
+      headings.push({ lineIdx: i, text: hm[2].trim() });
+    }
+  }
+  return headings;
+}
+
+function insertBlockAtLine(lines: string[], insertIdx: number, blockText: string): string[] {
+  const idx = Math.max(0, Math.min(lines.length, insertIdx));
+  const before = lines.slice(0, idx);
+  const after = lines.slice(idx);
+
+  // Trim excessive trailing blanks before insertion while leaving at most 1 blank separator
+  while (before.length > 0 && before[before.length - 1].trim() === '') {
+    before.pop();
+  }
+  while (after.length > 0 && after[0].trim() === '') {
+    after.shift();
+  }
+
+  const blockLines = blockText.split('\n');
+  const out: string[] = [...before];
+  if (out.length > 0) out.push('');
+  out.push(...blockLines);
+  if (after.length > 0) out.push('');
+  out.push(...after);
+  return out;
+}
+
+function findSafeRelativeLineIndex(lines: string[], ratio: number): number {
+  const target = Math.max(0, Math.min(lines.length, Math.round(ratio * lines.length)));
+  // Mark which line indices are inside a fenced code block
+  const insideFence = new Set<number>();
+  let inFence = false;
+  let fenceChar = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const fm = lines[i].match(/^\s*(`{3,}|~{3,})/);
+    if (fm) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fm[1][0];
+        insideFence.add(i);
+      } else if (fm[1][0] === fenceChar) {
+        insideFence.add(i);
+        inFence = false;
+        fenceChar = '';
+      }
+      continue;
+    }
+    if (inFence) insideFence.add(i);
+  }
+
+  // Prefer nearest blank-line boundary outside fences
+  for (let offset = 0; offset <= lines.length; offset += 1) {
+    const down = target + offset;
+    if (down <= lines.length && !insideFence.has(down)) {
+      if (down === lines.length || lines[down].trim() === '') return down;
+    }
+    const up = target - offset;
+    if (up >= 0 && !insideFence.has(up)) {
+      if (up === 0 || lines[up].trim() === '') return up;
+    }
+  }
+  return lines.length;
+}
+
+function unmaskFencedCodeBlocks(text: string, blocks: CodeBlockAnchor[]): string {
+  let out = text.replace(/\r\n/g, '\n');
+  const missing: CodeBlockAnchor[] = [];
+
   for (const b of blocks) {
     if (out.includes(b.token)) {
       out = out.split(b.token).join(b.original);
     } else {
-      missing.push(b.original);
+      missing.push(b);
     }
   }
-  if (missing.length > 0) {
-    out = `${out.trimEnd()}\n\n${missing.join('\n\n')}\n`;
+
+  if (missing.length === 0) {
+    return out;
   }
-  return out;
+
+  let lines = out.split('\n');
+  for (const b of missing) {
+    const headings = collectHeadingsWithLines(lines);
+
+    const prevMatch = b.prevHeading
+      ? headings.find((h) => headingsMatch(h.text, b.prevHeading!))
+      : undefined;
+    const nextMatch = b.nextHeading
+      ? headings.find(
+          (h) =>
+            headingsMatch(h.text, b.nextHeading!) &&
+            (!prevMatch || h.lineIdx > prevMatch.lineIdx)
+        )
+      : undefined;
+
+    let insertIdx: number;
+    if (nextMatch) {
+      // Directly before the original following heading (keeps block between prevHeading and nextHeading)
+      insertIdx = nextMatch.lineIdx;
+    } else if (prevMatch) {
+      // Insert at the end of prevMatch's section (right before the next heading, or EOF if last section)
+      const nextAfterPrev = headings.find((h) => h.lineIdx > prevMatch.lineIdx);
+      insertIdx = nextAfterPrev ? nextAfterPrev.lineIdx : lines.length;
+    } else {
+      // Fallback: restore at original relative position in document
+      insertIdx = findSafeRelativeLineIndex(lines, b.relativeRatio);
+    }
+
+    lines = insertBlockAtLine(lines, insertIdx, b.original);
+  }
+
+  return lines.join('\n') + (text.endsWith('\n') ? '\n' : '');
 }
 
 function extractOptimizeJson(

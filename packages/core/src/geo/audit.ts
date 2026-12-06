@@ -111,7 +111,7 @@ function checkS1DataDensity(parsed: ParsedMarkdown): GeoAuditCheck {
   const cleaned = parsed.prosePlain
     .replace(/^#{1,6}\s*\d+(?:\.\d+)*[.\s、）)]*/gm, '')
     .replace(/^\s*\d+[.)]\s+/gm, '')
-    .replace(/(?<!\d)20[23]\d(?:年|-\d{1,2}(?:-\d{1,2})?|\/\d{1,2}(?:\/\d{1,2})?)/g, ' ');
+    .replace(/(?<!\d)(?:19|20)\d{2}(?:年|-\d{1,2}(?:-\d{1,2})?|\/\d{1,2}(?:\/\d{1,2})?)/g, ' ');
 
   const statRegex =
     /(?:[¥$€£]\s*\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:,\d{3})*(?:\.\d+)?\s*%|(?<![A-Za-z0-9.])\d+(?:,\d{3})*(?:\.\d+)?\s*(?:倍|万|亿|千|百|个|项|条|篇|字|次|家|种|类|层|款|名|人|元|美元|小时|分钟|秒|天|周|个月|年(?![\d])|ms|s\b|kb\b|mb\b|gb\b|tb\b|px\b|x\b|k\b|m\b|b\b|\+|余|以上|以下|左右)|(?:≥|<=|>=|超过|达到|提升|降低|增长|减少|约|近|高达|覆盖|满分|打分)\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[-–~]\s*\d+(?:\.\d+)?)?)/gi;
@@ -195,7 +195,7 @@ function checkS3StructuredHeadings(parsed: ParsedMarkdown): GeoAuditCheck {
   const noJumps = jumps.length === 0;
 
   const faqPattern =
-    /(?:[？?]\s*$|什么是|为什么|为何|如何|怎么|怎样|哪些|是否|多少|FAQ|常见问题|常见疑问|\b(?:what|why|how|when|where|which|who|can|does|is|faq)\b)/i;
+    /(?:[？?]\s*$|什么是|为什么|为何|如何|怎么|怎样|哪些|是否|多少|常见问题|常见疑问|\bFAQ\b|\bfrequently\s+asked\s+questions\b|\b(?:what\s+(?:is|are)|why\s+(?:use|choose|is|are|do|does|should)|how\s+(?:to|do|does|it\s+works?))\b)/i;
   const faqHeadings = headings.filter((h) => h.level >= 2 && faqPattern.test(h.text));
   const hasFaqHeading = faqHeadings.length >= 1;
 
@@ -387,7 +387,8 @@ function checkS6Freshness(parsed: ParsedMarkdown): GeoAuditCheck {
     signals.push(m[0].trim());
   }
 
-  const yearRe = /(?<!\d)20[23]\d(?:年|-\d{1,2}(?:-\d{1,2})?|\/\d{1,2})?/g;
+  const yearRe =
+    /(?<!\d)(?:19|20)\d{2}(?:年|-\d{1,2}(?:-\d{1,2})?|\/\d{1,2}(?:\/\d{1,2})?)?(?!\d)/g;
   while ((m = yearRe.exec(combined)) !== null) {
     signals.push(m[0].trim());
   }
