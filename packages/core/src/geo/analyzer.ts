@@ -73,6 +73,102 @@ export function truncateGeoAnswer(
   };
 }
 
+function normalizeBrandKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function getPrimaryTerms(brand: GeoBrandConfig): string[] {
+  const rawDomain = brand.domain
+    ? brand.domain.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim()
+    : '';
+  const bareDomain = rawDomain.replace(/^www\./i, '').trim();
+  const seen = new Set<string>();
+  const terms: string[] = [];
+
+  for (const candidate of [brand.name, ...(brand.aliases || []), rawDomain, bareDomain]) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(trimmed);
+  }
+  return terms;
+}
+
+interface ResolvedCompetitorTerms {
+  name: string;
+  key: string;
+  terms: string[];
+}
+
+/**
+ * 为竞品构造去重后的匹配词：
+ * 1. 排除与主品牌 name/aliases/domain 大小写相同的词；
+ * 2. 合并同一归一化名称的竞品；
+ * 3. 竞品规范名优先保留，多竞品共享的别名仅分配一次，避免同一文本重复计分；
+ * 4. 若某竞品去除冲突词后无剩余匹配词则跳过。
+ */
+function resolveCompetitorTerms(
+  brand: GeoBrandConfig,
+  competitors: GeoCompetitorConfig[]
+): ResolvedCompetitorTerms[] {
+  const primaryTermSet = new Set(getPrimaryTerms(brand).map((t) => t.toLowerCase()));
+  const primaryBrandKey = normalizeBrandKey(brand.name);
+
+  // Merge duplicate competitor entries by normalized canonical name
+  const mergedMap = new Map<string, { name: string; aliases: string[] }>();
+  for (const comp of competitors || []) {
+    const name = comp.name?.trim();
+    if (!name) continue;
+    const key = normalizeBrandKey(name);
+    if (key === primaryBrandKey) continue;
+
+    const existing = mergedMap.get(key);
+    if (existing) {
+      for (const a of comp.aliases || []) {
+        const trimmed = a?.trim();
+        if (trimmed) existing.aliases.push(trimmed);
+      }
+    } else {
+      mergedMap.set(key, {
+        name,
+        aliases: (comp.aliases || []).map((a) => a?.trim()).filter(Boolean),
+      });
+    }
+  }
+
+  // Reserve primary terms + every non-conflicting competitor canonical name before allocating aliases
+  const claimedTerms = new Set<string>(primaryTermSet);
+  for (const [key] of mergedMap) {
+    if (!primaryTermSet.has(key)) {
+      claimedTerms.add(key);
+    }
+  }
+
+  const resolved: ResolvedCompetitorTerms[] = [];
+  for (const [key, comp] of mergedMap) {
+    const terms: string[] = [];
+    if (!primaryTermSet.has(key)) {
+      terms.push(comp.name);
+    }
+
+    for (const alias of comp.aliases) {
+      const aliasKey = alias.toLowerCase();
+      if (aliasKey === key) continue;
+      if (claimedTerms.has(aliasKey)) continue;
+      claimedTerms.add(aliasKey);
+      terms.push(alias);
+    }
+
+    if (terms.length > 0) {
+      resolved.push({ name: comp.name, key, terms });
+    }
+  }
+
+  return resolved;
+}
+
 export function extractMentions(
   answer: string,
   brand: GeoBrandConfig,
@@ -83,15 +179,12 @@ export function extractMentions(
   }
 
   const mentions: GeoMention[] = [];
+  const seenBrands = new Set<string>();
 
-  const primaryTerms = [
-    brand.name,
-    ...(brand.aliases || []),
-    ...(brand.domain ? [brand.domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')] : []),
-  ].filter(Boolean);
-
+  const primaryTerms = getPrimaryTerms(brand);
   const primaryHit = findEarliestMatch(answer, primaryTerms);
   if (primaryHit) {
+    seenBrands.add(normalizeBrandKey(brand.name));
     mentions.push({
       brand: brand.name,
       isPrimary: true,
@@ -100,17 +193,12 @@ export function extractMentions(
     });
   }
 
-  const seenCompetitors = new Set<string>();
-  for (const comp of competitors || []) {
-    if (!comp.name?.trim()) continue;
-    if (comp.name.trim().toLowerCase() === brand.name.trim().toLowerCase()) continue;
-    const compKey = comp.name.trim().toLowerCase();
-    if (seenCompetitors.has(compKey)) continue;
-
-    const compTerms = [comp.name, ...(comp.aliases || [])].filter(Boolean);
-    const hit = findEarliestMatch(answer, compTerms);
+  const resolvedCompetitors = resolveCompetitorTerms(brand, competitors);
+  for (const comp of resolvedCompetitors) {
+    if (seenBrands.has(comp.key)) continue;
+    const hit = findEarliestMatch(answer, comp.terms);
     if (hit) {
-      seenCompetitors.add(compKey);
+      seenBrands.add(comp.key);
       mentions.push({
         brand: comp.name,
         isPrimary: false,
@@ -208,8 +296,8 @@ function extractBrandClauses(
   brand: GeoBrandConfig,
   competitors: GeoCompetitorConfig[]
 ): string {
-  const brandTerms = [brand.name, ...(brand.aliases || [])].filter(Boolean);
-  const compTerms = (competitors || []).flatMap((c) => [c.name, ...(c.aliases || [])]).filter(Boolean);
+  const brandTerms = getPrimaryTerms(brand);
+  const compTerms = resolveCompetitorTerms(brand, competitors).flatMap((c) => c.terms);
 
   const sentences = answer
     .split(/[。！？!?\n]+/)
@@ -252,11 +340,7 @@ export function analyzeBrandSentiment(
   competitors: GeoCompetitorConfig[] = []
 ): GeoSentiment {
   if (!answer.trim()) return 'unknown';
-  const brandTerms = [
-    brand.name,
-    ...(brand.aliases || []),
-    ...(brand.domain ? [brand.domain.replace(/^https?:\/\//i, '').replace(/\/.*$/, '')] : []),
-  ].filter(Boolean);
+  const brandTerms = getPrimaryTerms(brand);
 
   if (!findEarliestMatch(answer, brandTerms)) {
     return 'unknown';
@@ -302,17 +386,18 @@ export function analyzeGeoAnswer(params: {
   extraCitations?: string[];
   maxAnswerChars?: number;
 }): GeoRunPromptEntry {
-  const { mentions, competitorsMentioned } = extractMentions(
-    params.rawAnswer,
-    params.brand,
-    params.competitors
-  );
-  const sentiment = analyzeBrandSentiment(params.rawAnswer, params.brand, params.competitors);
-  const citations = extractCitations(params.rawAnswer, params.extraCitations || []);
+  // 先截断并标注 truncated，再仅针对截断后落盘文本进行分析，确保指标与存储回答严格一致
   const { answer, truncated } = truncateGeoAnswer(
     params.rawAnswer,
     params.maxAnswerChars ?? MAX_GEO_ANSWER_CHARS
   );
+  const { mentions, competitorsMentioned } = extractMentions(
+    answer,
+    params.brand,
+    params.competitors
+  );
+  const sentiment = analyzeBrandSentiment(answer, params.brand, params.competitors);
+  const citations = extractCitations(answer, params.extraCitations || []);
 
   return {
     promptId: params.promptId,
