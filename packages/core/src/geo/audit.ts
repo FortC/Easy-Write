@@ -157,9 +157,9 @@ function checkS2Citations(parsed: ParsedMarkdown): GeoAuditCheck {
     }
   }
 
-  // Explicit attribution / reference markers
+  // Explicit attribution / reference markers (require colon for label-style attributions)
   const attrRe =
-    /(?:(?:数据来源|资料来源|参考资料|参考文献|出处|来源|引用自|Source|References?|Citation|According to|Cited from)[:：\s]+[^\n]{2,60}|据[^\n，。]{2,20}(?:报告|统计|研究|白皮书|数据)|^\[\^[^\]]+\]:\s+.+$)/gim;
+    /(?:(?:数据来源|资料来源|参考资料|参考文献|出处|来源|Source|References?|Citation)\s*[:：]\s*[^\n|]{2,60}|(?:引用自|Cited from|According to)\s+[^\n，。|]{2,40}|据[^\n，。|]{2,20}(?:报告|统计|研究|白皮书|数据)|^\[\^[^\]]+\]:\s+.+$)/gim;
   while ((m = attrRe.exec(parsed.proseWithoutCode)) !== null) {
     hits.push(m[0].trim().slice(0, 80));
   }
@@ -376,7 +376,7 @@ function checkS6Freshness(parsed: ParsedMarkdown): GeoAuditCheck {
   const signals: string[] = [];
 
   const updateRe =
-    /(?:更新于|更新时间|最后更新|发布于|发布时间|修订日期|Updated|Last updated|Published|Date)[:：\s]*[^\n]{4,32}/gi;
+    /(?:更新于|更新时间|最后更新|发布于|发布时间|修订日期|Updated|Last updated|Published|Date)\s*[:：]\s*[^\n|]{4,32}/gi;
   let m: RegExpExecArray | null;
   while ((m = updateRe.exec(combined)) !== null) {
     signals.push(m[0].trim());
@@ -422,7 +422,7 @@ function checkS7AuthorAuthority(parsed: ParsedMarkdown): GeoAuditCheck {
   }
 
   const bylineRe =
-    /(?:^|\n)\s*(?:>\s*)?(?:\*\*)?(?:作者|撰写|撰稿|编辑|出品|审校|维护者|关于作者|作者简介|作者信息|来源团队|官方团队|Author|Written by|By|About the Author|Maintained by|Reviewed by)(?:\*\*)?\s*[:：\s]+[^\n]{1,80}/i;
+    /(?:^|\n)\s*(?:>\s*)?(?:[-*]\s+)?(?:\*\*)?(?:(?:作者|撰写|撰稿|编辑|出品|审校|维护者|关于作者|作者简介|作者信息|来源团队|官方团队|Author|About the Author)(?:\*\*)?\s*[:：]\s*[^\n]{1,80}|(?:Written by|Maintained by|Reviewed by)(?:\*\*)?\s*[:：\s]\s*[^\n]{1,80})/i;
   const bylineMatch = parsed.proseWithoutCode.match(bylineRe);
   if (bylineMatch) {
     return {
