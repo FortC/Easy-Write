@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 
+
+### Changed
+- 
+
+### Fixed
+- 
+
+## [1.6.0] - 2026-12-07
+
+### Added
+- **GEO 生成式引擎优化功能（对标主流 GEO 平台）**：新增 `ew geo` 命令组，覆盖 AI 搜索可见度全链路——`prompt` 追踪词管理、`run` 多引擎监控（品牌提及率、首次位置、竞品 Share of Voice、情感分析、引用来源域名，逐轮快照落盘）、`audit` 10 项确定性内容审计（0–100 分 + 逐项证据与改进建议）、`optimize` AI 定向改写、`report` 单轮与环比可见度报告、`history`/`show` 历史趋势回溯。全部子命令支持 `--json` 稳定输出，外部大模型可全流程自助操作。
+- **GEO 引擎适配器与安全密钥绑定**：内置 `builtin`（复用 EasyWrite 已配置 AI）与 `openai`/`anthropic`/`gemini` 协议引擎，API Key 通过 `--api-key-env` 环境变量名绑定，配置、快照与全部输出绝不落盘明文密钥；单条 Prompt×引擎失败不中断整轮，错误自带修复建议。
+- **GEO 使用文档**：新增 [docs/GEO.md](docs/GEO.md)（命令手册、JSON Schema 样例、真实端到端演示）与 [docs/GEO-SPEC.md](docs/GEO-SPEC.md) 功能规格。
+
+### Fixed
+- **callLLM 错误信息密钥泄露**：上游返回 401 回显 `Authorization` 时，错误体不再把 API Key 写入 stdout/stderr 与 `geo/runs/*.json` 快照（复核发现，已加回归测试）。
+- **GEO 分析边界问题**：竞品别名与品牌别名重叠导致 SoV 双计；超长回答先分析后截断导致指标指向已丢弃文本；截断点落在 URL 中间产生残缺引用；优化改写丢失代码块占位符时被追加到文末；审计 s3 疑问式标题误判（陈述句通过）与 s6 年份仅覆盖 2020–2039。
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

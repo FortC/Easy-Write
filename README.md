@@ -31,8 +31,14 @@ EasyWrite 是一款面向 **长篇网文作者（番茄小说 / 起点中文网�
    - 严格遵循合规边界：**仅写入草稿箱、绝不自动公开发布、绝不绕过验证码或平台人机校验**。
 
 6. **外部 Agent 友好型 CLI（`easywrite` / `ew`）**
-   - 全命令支持 `--json` 标准信封与 `easywrite capabilities --json` 能力自发现；支持 `metrics summary/record`、`schedule list/add`、`notify feishu` 以及通过本机 Bridge（`127.0.0.1:18932`）无缝调用桌面端截图与草稿箱能力。
+   - 全命令支持 `--json` 标准信封与 `easywrite capabilities --json` 能力自发现；支持 `metrics summary/record`、`schedule list/add`、`notify feishu`、`geo` 全家桶以及通过本机 Bridge（`127.0.0.1:18932`）无缝调用桌面端截图与草稿箱能力。
    - Windows 安装包自带独立 `resources/cli/easywrite.cmd` 与 `ew.cmd`，无需额外安装 Node.js 即可供外部 AI Agent 直接调用。详见 [docs/AGENT_CLI_GUIDE.md](docs/AGENT_CLI_GUIDE.md)。
+
+7. **GEO 生成式引擎优化（对标主流 GEO 平台的 AI 搜索可见度）**
+   - **多引擎可见度监控**：`ew geo run` 按「追踪 Prompt × 引擎」采集 AI 回答，自动分析品牌提及（提及率 / 首次位置 / 上下文）、竞品 Share of Voice、情感倾向与引用来源域名，逐轮快照落盘可回溯（`ew geo history` / `ew geo show`）。
+   - **10 项确定性 GEO 内容审计**：`ew geo audit` 对 Markdown 文档按数据密度、引用来源、结构化标题、实体定义、可引用性、时效信号、E-E-A-T 权威、语义覆盖、术语一致性、机器可读性打 0–100 分并给出逐项证据与改进建议；`ew geo optimize` 调用 AI 按未通过项定向改写并保留原文结构。
+   - **可见度报告**：`ew geo report` 输出提及率、竞品 SoV、分引擎明细、情感分布、引用域名 Top 与环比变化，支持 Markdown / JSON 双格式。
+   - **LLM 一等公民**：全部子命令支持 `--json` 稳定输出，引擎 API Key 通过 `--api-key-env` 环境变量绑定（绝不明文落盘），错误信息自带修复建议，外部大模型可全流程自助操作。详见 [docs/GEO.md](docs/GEO.md)。
 
 ---
 
@@ -90,6 +96,13 @@ easywrite project capture ./my-app --routes /,/dashboard --device desktop --fram
 
 # 推送草稿至指定平台草稿箱（仅存草稿）
 easywrite draft push <article-id> --to csdn,zhihu,oschina,wechat --json
+
+# GEO：AI 搜索可见度监控、内容审计与报告（详见 docs/GEO.md）
+easywrite geo init --json
+easywrite geo prompt add "你的品牌是什么？" --tag demo --json
+easywrite geo run --json
+easywrite geo audit ./article.md --json
+easywrite geo report --format json
 ```
 
 ---
